@@ -2,6 +2,8 @@ use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Mutex;
 
+use zeroize::Zeroizing;
+
 use crate::approval::{get_passphrase, Answer};
 use crate::requester::parse_owner;
 use crate::state::{lock, DESCRIPTION, KEYGRIP, OWNER};
@@ -20,8 +22,9 @@ static REFUSED: Mutex<bool> = Mutex::new(false);
 const CANCELLED: &str = "ERR 83886179 cancelled\n";
 
 /// Assuan data lines percent-escape `%`, CR and LF.
-pub fn escape_data(value: &str) -> String {
-    let mut escaped = String::with_capacity(value.len());
+/// The buffer never grows, because growing leaves a copy behind.
+pub fn escape_data(value: &str) -> Zeroizing<String> {
+    let mut escaped = Zeroizing::new(String::with_capacity(value.len() * 3));
     for character in value.chars() {
         match character {
             '%' => escaped.push_str("%25"),
@@ -37,8 +40,7 @@ fn hex_digit(byte: u8) -> Option<u8> {
     (byte as char).to_digit(16).map(|digit| digit as u8)
 }
 
-/// The inverse of [`escape_data`], for a passphrase the user typed into the
-/// dialog and that now has to travel back into the database as plain text.
+/// The inverse of [`escape_data`].
 pub fn unescape_data(value: &str) -> String {
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -57,26 +59,6 @@ pub fn unescape_data(value: &str) -> String {
         index += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
-}
-
-/// A passphrase from the child's answer to GETPIN: `D <data>` followed by OK.
-/// An ERR line or a missing OK is not a passphrase worth keeping.
-fn dialog_passphrase(reply: &str) -> Option<String> {
-    let mut data = None;
-    let mut confirmed = false;
-    for line in reply.lines() {
-        let line = line.trim_end_matches('\r');
-        if let Some(rest) = line.strip_prefix("D ") {
-            data = Some(unescape_data(rest));
-        } else if line == "OK" || line.starts_with("OK ") {
-            confirmed = true;
-        }
-    }
-    if confirmed {
-        data
-    } else {
-        None
-    }
 }
 
 fn write(output: &mut impl Write, text: &str) {
@@ -106,10 +88,12 @@ fn spawn() -> Option<ChildPinentry> {
     })
 }
 
-fn read_reply(reader: &mut impl BufRead) -> String {
-    let mut reply = String::new();
+/// May hold a typed passphrase. An Assuan line has at most 1000 bytes, so these
+/// buffers do not grow in practice.
+fn read_reply(reader: &mut impl BufRead) -> Zeroizing<String> {
+    let mut reply = Zeroizing::new(String::with_capacity(4096));
     loop {
-        let mut line = String::new();
+        let mut line = Zeroizing::new(String::with_capacity(1024));
         match reader.read_line(&mut line) {
             Ok(0) | Err(_) => break,
             Ok(_) => {
@@ -124,16 +108,19 @@ fn read_reply(reader: &mut impl BufRead) -> String {
     reply
 }
 
-fn forward(child: &mut ChildPinentry, command: &str) -> String {
+fn forward(child: &mut ChildPinentry, command: &str) -> Zeroizing<String> {
     if child.stdin.write_all(command.as_bytes()).is_err() || child.stdin.flush().is_err() {
-        return "ERR 83886179 io error\n".to_string();
+        return Zeroizing::new("ERR 83886179 io error\n".to_string());
     }
     read_reply(&mut child.stdout)
 }
 
-fn with_child(reply: impl FnOnce(&mut ChildPinentry) -> String) -> Option<String> {
-    let mut guard = lock(&CHILD);
-    guard.as_mut().map(reply)
+/// The child's reply, or `otherwise` when there is no child.
+fn relay(command: &str, otherwise: &str) -> Zeroizing<String> {
+    match lock(&CHILD).as_mut() {
+        Some(child) => forward(child, command),
+        None => Zeroizing::new(otherwise.to_string()),
+    }
 }
 
 pub fn init(output: &mut impl Write) {
@@ -147,7 +134,7 @@ pub fn init(output: &mut impl Write) {
     }
 }
 
-fn getpin(command: &str) -> String {
+fn getpin(command: &str) -> Zeroizing<String> {
     let answer = if *lock(&REFUSED) {
         Answer::Dialog("the passphrase in KeePassXC is wrong".to_string())
     } else {
@@ -156,21 +143,21 @@ fn getpin(command: &str) -> String {
     let reason = match answer {
         Answer::Passphrase(passphrase) => {
             *lock(&SENT) = true;
-            return format!("D {}\nOK\n", escape_data(&passphrase));
+            let data = escape_data(&passphrase);
+            let mut reply = Zeroizing::new(String::with_capacity(data.len() + 8));
+            for part in ["D ", data.as_str(), "\nOK\n"] {
+                reply.push_str(part);
+            }
+            return reply;
         }
         Answer::Rejected(reason) => {
             eprintln!("pinentry-keepassxc: {reason}");
-            return CANCELLED.to_string();
+            return Zeroizing::new(CANCELLED.to_string());
         }
         Answer::Dialog(reason) => reason,
     };
     eprintln!("pinentry-keepassxc: {reason}");
-    let reply =
-        with_child(|child| forward(child, command)).unwrap_or_else(|| CANCELLED.to_string());
-    if let Some(passphrase) = dialog_passphrase(&reply) {
-        crate::keepassxc::store_typed(&passphrase);
-    }
-    reply
+    relay(command, CANCELLED)
 }
 
 /// Handles one agent command and returns false when the session is over.
@@ -178,8 +165,7 @@ pub fn handle(command: &str, output: &mut impl Write) -> bool {
     let name = command.split_whitespace().next().unwrap_or_default();
     let reply = match name {
         "BYE" => {
-            let reply =
-                with_child(|child| forward(child, command)).unwrap_or_else(|| "OK\n".to_string());
+            let reply = relay(command, "OK\n");
             write(output, &reply);
             if let Some(mut child) = lock(&CHILD).take() {
                 let _ = child.child.wait();
@@ -196,7 +182,7 @@ pub fn handle(command: &str, output: &mut impl Write) -> bool {
                 .map(|(_, grip)| grip);
             (*lock(&SENT), *lock(&REFUSED)) = (false, false);
             *lock(&KEYGRIP) = keygrip.filter(|grip| !grip.is_empty()).map(str::to_string);
-            with_child(|child| forward(child, command)).unwrap_or_else(|| "OK\n".to_string())
+            relay(command, "OK\n")
         }
         "OPTION" => {
             let option = command.split_once(' ').map_or("", |(_, rest)| rest.trim());
@@ -205,9 +191,9 @@ pub fn handle(command: &str, output: &mut impl Write) -> bool {
             }
             if option == "allow-external-password-cache" {
                 // The dialog would answer out of the OS keyring without asking.
-                "OK\n".to_string()
+                Zeroizing::new("OK\n".to_string())
             } else {
-                with_child(|child| forward(child, command)).unwrap_or_else(|| "OK\n".to_string())
+                relay(command, "OK\n")
             }
         }
         "SETDESC" => {
@@ -215,7 +201,7 @@ pub fn handle(command: &str, output: &mut impl Write) -> bool {
                 .split_once(' ')
                 .map_or("", |(_, rest)| rest.trim_end());
             *lock(&DESCRIPTION) = Some(unescape_data(text));
-            with_child(|child| forward(child, command)).unwrap_or_else(|| "OK\n".to_string())
+            relay(command, "OK\n")
         }
         "SETERROR" => {
             // The agent tried the passphrase and it was wrong. The entry will
@@ -223,10 +209,10 @@ pub fn handle(command: &str, output: &mut impl Write) -> bool {
             if *lock(&SENT) {
                 *lock(&REFUSED) = true;
             }
-            with_child(|child| forward(child, command)).unwrap_or_else(|| "OK\n".to_string())
+            relay(command, "OK\n")
         }
         "GETPIN" => getpin(command),
-        _ => with_child(|child| forward(child, command)).unwrap_or_else(|| "OK\n".to_string()),
+        _ => relay(command, "OK\n"),
     };
     write(output, &reply);
     true
@@ -234,13 +220,11 @@ pub fn handle(command: &str, output: &mut impl Write) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
-
     use super::{
-        dialog_passphrase, escape_data, getpin, handle, init, read_reply, unescape_data, CANCELLED,
-        CHILD, REFUSED, SENT,
+        escape_data, getpin, handle, init, read_reply, unescape_data, CANCELLED, CHILD, REFUSED,
+        SENT,
     };
-    use crate::harness::{serial, EnvGuard, TempDir};
+    use crate::harness::{executable, serial, EnvGuard, TempDir};
     use crate::state::{lock, DESCRIPTION, KEYGRIP, OWNER};
 
     const PROGRAM: &str = "PINENTRY_KEEPASSXC_PINENTRY";
@@ -255,19 +239,6 @@ while read -r line; do
   esac
 done
 ";
-
-    /// Writes an executable script and returns the directory that holds it.
-    fn fake_pinentry(name: &str, body: &str) -> TempDir {
-        let dir = TempDir::new(name);
-        let path = dir.path().join("pinentry");
-        std::fs::write(&path, format!("#!/bin/sh\n{body}")).expect("write the fake pinentry");
-        let mut permissions = std::fs::metadata(&path)
-            .expect("stat the fake pinentry")
-            .permissions();
-        permissions.set_mode(0o755);
-        std::fs::set_permissions(&path, permissions).expect("make the fake pinentry executable");
-        dir
-    }
 
     fn with_program(program: &std::path::Path) -> EnvGuard {
         EnvGuard::new(&[(PROGRAM, Some(program.to_str().expect("a utf-8 path")))])
@@ -284,7 +255,8 @@ done
     /// One dialog session: `body` is the child's script, `run` sees what the
     /// session wrote for the agent.
     fn session(name: &str, body: &str, run: impl FnOnce(&mut Vec<u8>)) {
-        let dir = fake_pinentry(name, body);
+        let dir = TempDir::new(name);
+        executable(&dir.path().join("pinentry"), body);
         let _program = with_program(&dir.path().join("pinentry"));
         reset_child();
         let mut output = Vec::new();
@@ -368,7 +340,7 @@ done
         }
         *lock(&KEYGRIP) = Some("ABC".to_string());
         // Without a child the dialog cannot open; a lookup would have blocked.
-        assert_eq!(getpin("GETPIN\n"), CANCELLED);
+        assert_eq!(getpin("GETPIN\n").as_str(), CANCELLED);
         assert!(handle("SETKEYINFO --clear\n", &mut output));
         assert!(!*lock(&REFUSED), "a new key starts over");
     }
@@ -431,20 +403,20 @@ done
     #[test]
     fn stops_reading_a_dialog_that_never_confirms() {
         let mut reader = std::io::Cursor::new(b"INQUIRE NEEDPIN\n".to_vec());
-        assert_eq!(read_reply(&mut reader), "INQUIRE NEEDPIN\n");
+        assert_eq!(read_reply(&mut reader).as_str(), "INQUIRE NEEDPIN\n");
     }
 
     #[test]
     fn escapes_percent_and_newlines() {
-        assert_eq!(escape_data("100%"), "100%25");
-        assert_eq!(escape_data("a\nb"), "a%0Ab");
-        assert_eq!(escape_data("a\r\nb"), "a%0D%0Ab");
+        assert_eq!(escape_data("100%").as_str(), "100%25");
+        assert_eq!(escape_data("a\nb").as_str(), "a%0Ab");
+        assert_eq!(escape_data("a\r\nb").as_str(), "a%0D%0Ab");
     }
 
     #[test]
     fn leaves_plain_text_untouched() {
         assert_eq!(
-            escape_data("correct horse battery staple"),
+            escape_data("correct horse battery staple").as_str(),
             "correct horse battery staple"
         );
     }
@@ -454,24 +426,5 @@ done
         let secret = "pa%ss\r\nword\nümlaut";
         assert_eq!(unescape_data(&escape_data(secret)), secret);
         assert_eq!(unescape_data("100%"), "100%");
-    }
-
-    #[test]
-    fn takes_the_passphrase_out_of_a_confirmed_dialog_answer() {
-        assert_eq!(
-            dialog_passphrase("D secret\nOK\n"),
-            Some("secret".to_string())
-        );
-        assert_eq!(
-            dialog_passphrase("D a%0Ab\r\nOK ready\r\n"),
-            Some("a\nb".to_string())
-        );
-    }
-
-    #[test]
-    fn ignores_a_cancelled_or_empty_dialog_answer() {
-        assert_eq!(dialog_passphrase("ERR 83886179 cancelled\n"), None);
-        assert_eq!(dialog_passphrase("OK\n"), None);
-        assert_eq!(dialog_passphrase("D secret\n"), None);
     }
 }

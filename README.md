@@ -12,7 +12,8 @@ asked stays blocked until then.
 | open, not remembered | KeePassXC asks; a notification names the requester |
 | locked or not running | a notification with **Unlock KeePassXC** and **Reject** |
 | another access dialog still open | a notification that says so, with **Reject** |
-| no usable entry | a notification with the URL to add, **Type passphrase** and **Reject** |
+| no usable entry | a notification with **Create entry**, **Type passphrase** and **Reject** |
+| entry without a password | a notification with **Continue** and **Reject** |
 
 A denial cancels the request. The system `pinentry` only handles what has no key
 in KeePassXC: smartcard PINs, new passphrases, **Type passphrase**, and a stored
@@ -41,12 +42,25 @@ cargo build --release
    max-cache-ttl 0
    ```
 
-4. Add one entry per key: the URL is `gpg://<keygrip>.key`, the password is the
-   GPG passphrase. `gpg --list-secret-keys --with-keygrip` prints the keygrips
-   (signing uses the primary key, decryption the encryption subkey).
-5. Try it with `scripts/try.sh <keygrip>`. KeePassXC first asks for a connection
-   name. The association is written to `~/.config/pinentry-keepassxcrc`
-   (mode 0600).
+4. Try it with `scripts/try.sh`. KeePassXC first asks for a connection name. The
+   association is written to `~/.config/pinentry-keepassxcrc` (mode 0600).
+5. Click **Create entry** in the notification, enter the GPG passphrase as the
+   password of the new entry, save it, and click **Continue**.
+
+## One entry per key
+
+An entry belongs to a whole GPG key. Its URL is `gpg://<keygrip>.key` with the
+keygrip of the primary key; the wrapper asks `gpg` which key a subkey belongs to.
+A key that gpg does not list, such as an SSH key, is looked up under its own
+keygrip. A remembered decision therefore covers signing and decrypting.
+
+**Create entry** adds an entry without a password to the group
+"KeePassXC-Browser Passwords". Title and group can be changed, the URL must stay.
+To add one by hand, take the first keygrip of the key from
+`gpg --list-secret-keys --with-keygrip`.
+
+KeePassXC does not tell a missing entry from one that is expired or was denied
+for good. Check for an existing entry before creating one.
 
 ## Who asks
 
@@ -62,6 +76,12 @@ does not protect the key from a program that lies.
 ## Security
 
 * No passphrase is logged or written to disk.
+* The process cannot be dumped: no core dump, and no other program of the same
+  user can attach to it or read its memory.
+* Passphrase buffers are overwritten after use. This is best effort: copies can
+  remain in the JSON parser and in the buffers of pipes and sockets.
+* **Type passphrase** starts the system `pinentry`. What is typed there passes
+  through this process on its way to gpg-agent.
 * The association file is created with mode 0600.
 * Process names are read, command lines are not: they can contain secrets.
 * The dialog never reads the passphrase from the OS keyring; gpg-agent's
@@ -75,26 +95,6 @@ does not protect the key from a program that lies.
   socket is looked up in the 2.7.2 app directory, the legacy names and the snap
   data directory. `PINENTRY_KEEPASSXC_LAUNCH` and
   `KEEPASSXC_BROWSER_SOCKET_PATH` override both.
-
-## Storing a typed passphrase
-
-Two keys in `~/.config/pinentry-keepassxcrc` are opt-in and off by default:
-
-```json
-{
-  "id": "…",
-  "idKey": "…",
-  "store_typed": true,
-  "push_group": "GPG"
-}
-```
-
-With `store_typed`, a passphrase the user types into the pinentry dialog is
-written back into the database through the browser action `set-login`, into the
-group named by `push_group`. It only fires for a request without a keygrip,
-where there is no entry the wrapper could have read instead. Such an entry is
-created with the URL `gpg://` and the username `gpg`; give it the
-`gpg://<keygrip>.key` URL in KeePassXC afterwards so the next request finds it.
 
 ## Notes
 

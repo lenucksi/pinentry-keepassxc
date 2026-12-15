@@ -46,13 +46,27 @@ program() {
   owner=$!
 }
 
-# getpin <keygrip> [button to click]: the agent's side of one request.
+# A gpg that knows the throwaway keys of the fixture: gpg itself is not in here.
+john=45E5F2382166773779DC3385E50FC75888802196
+john_decrypt=DBF173EA25854972C467E4E97D0A61E79E11AD00
+mkdir "$dir/bin"
+printf '#!/bin/sh\nexec cat %s\n' "$fixtures/keys.txt" >"$dir/bin/gpg"
+chmod +x "$dir/bin/gpg"
+
+# How many entries the saved database has for John's key, and what is in them.
+john_entries() {
+  keepassxc-cli export --quiet --format csv --no-password --key-file "$dir/key" "$dir/db.kdbx" |
+    grep -F "gpg://$john.key" || true
+}
+
+# getpin <keygrip> [buttons to click]: the agent's side of one request.
 getpin() {
-  rm -f "$dir/click"
-  [ -z "${2:-}" ] || echo "$2" >"$dir/click"
+  local grip=$1
+  shift
+  printf '%s\n' "$@" >"$dir/click"
   printf 'OPTION owner=%s/1000 host\nSETDESC Enter:%%0A"John"\nSETKEYINFO n/%s\nGETPIN\nBYE\n' \
-    "$owner" "$1" |
-    PINENTRY_KEEPASSXC_PINENTRY=/nonexistent PINENTRY_KEEPASSXC_LAUNCH="$dir/launch" \
+    "$owner" "$grip" |
+    PATH="$dir/bin:$PATH" PINENTRY_KEEPASSXC_PINENTRY=/nonexistent PINENTRY_KEEPASSXC_LAUNCH="$dir/launch" \
       timeout 40 "$wrapper" 2>>"$dir/wrapper.log"
 }
 passphrase='D dummy 100%25 secret'
@@ -90,6 +104,32 @@ out=$(getpin "FFFF${grip:4}" reject) || fail "missing: the request did not finis
 grep -qx "$cancelled" <<<"$out" || fail "missing: not cancelled: $out"
 grep -q "^card .*gpg://FFFF${grip:4}.key" "$dir/cards.log" || fail "missing: no URL on the card"
 
+# Create entry: one entry for the whole key, found through the keygrip of its
+# subkey, empty, and no access dialog while the user fills it in.
+out=$(getpin "$john_decrypt" create reject) || fail "create: the request did not finish"
+grep -qx "$cancelled" <<<"$out" || fail "create: not cancelled: $out"
+grep -q '^card .*enter the passphrase in KeePassXC' "$dir/cards.log" || fail "create: no instructions"
+grep -q '"John: Test <john@example.org>","","gpg://' <<<"$(john_entries)" ||
+  fail "create: wrong entry: $(john_entries)"
+# The next request finds it: KeePassXC asks for access and there is no second one.
+before=$(grep -c 'no usable KeePassXC entry' "$dir/cards.log")
+getpin "$john" create >"$dir/second.out" &
+request=$!
+sleep 4
+kill -0 "$request" 2>/dev/null || fail "second: did not wait for the dialog: $(cat "$dir/second.out")"
+[ "$before" = "$(grep -c 'no usable KeePassXC entry' "$dir/cards.log")" ] || fail "second: entry not found"
+[ "$(john_entries | wc -l)" = 1 ] || fail "second: $(john_entries | wc -l) entries"
+kill "$owner"
+wait "$owner" 2>/dev/null || true
+wait "$request" || fail "second: did not notice that the program is gone"
+# Only a restart closes that dialog without a click.
+server=$(grep -lx keepassxc /proc/[0-9]*/comm 2>/dev/null | cut -d/ -f3)
+kill "$server"
+until ! [ -e "/proc/$server" ] || grep -qs "^State:.*Z" "/proc/$server/status"; do sleep 0.2; done
+program claude
+out=$(getpin "$grip" unlock) || fail "restart: the request did not finish"
+grep -qx "$passphrase" <<<"$out" || fail "restart: wrong reply: $out"
+
 # Not remembered for another program: KeePassXC opens its dialog and the request
 # blocks on it, until the program gives up.
 program other
@@ -114,4 +154,4 @@ grep -q '^card .*another KeePassXC dialog is open .*third (pid' "$dir/cards.log"
 grep -q 'waiting: No logins found' "$dir/wrapper.log" || fail "the log does not say what it waits for"
 ! grep -q 'Failed to read proxy message' "$dir/keepassxc.log" || fail "KeePassXC complains about our messages"
 
-echo "ok: $(keepassxc --version): locked, closed, allowed, missing, other program, busy"
+echo "ok: $(keepassxc --version): locked, closed, allowed, missing, create, other program, busy"

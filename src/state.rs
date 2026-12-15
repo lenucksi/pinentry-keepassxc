@@ -11,8 +11,6 @@ pub static OWNER: Mutex<Option<u32>> = Mutex::new(None);
 pub static DESCRIPTION: Mutex<Option<String>> = Mutex::new(None);
 pub static ID: Mutex<Option<String>> = Mutex::new(None);
 pub static ID_KEY: Mutex<Option<String>> = Mutex::new(None);
-pub static STORE_TYPED: Mutex<bool> = Mutex::new(false);
-pub static PUSH_GROUP: Mutex<Option<String>> = Mutex::new(None);
 
 pub fn lock<T>(mutex: &'static Mutex<T>) -> MutexGuard<'static, T> {
     mutex

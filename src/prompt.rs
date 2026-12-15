@@ -9,16 +9,26 @@ use notify_rust::{Notification, NotificationResponse, Timeout, Urgency};
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Choice {
     Unlock,
+    Create,
+    Continue,
     Type,
     Reject,
 }
 
 impl Choice {
-    const ALL: [Self; 3] = [Self::Unlock, Self::Type, Self::Reject];
+    const ALL: [Self; 5] = [
+        Self::Unlock,
+        Self::Create,
+        Self::Continue,
+        Self::Type,
+        Self::Reject,
+    ];
 
     fn id(self) -> &'static str {
         match self {
             Self::Unlock => "unlock",
+            Self::Create => "create",
+            Self::Continue => "continue",
             Self::Type => "type",
             Self::Reject => "reject",
         }
@@ -27,6 +37,8 @@ impl Choice {
     fn label(self) -> &'static str {
         match self {
             Self::Unlock => "Unlock KeePassXC",
+            Self::Create => "Create entry",
+            Self::Continue => "Continue",
             Self::Type => "Type passphrase",
             Self::Reject => "Reject",
         }

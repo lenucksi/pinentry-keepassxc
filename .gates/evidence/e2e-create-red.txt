@@ -1,0 +1,25 @@
+close 1
+card 2 GPG key requested: unlock KeePassXC | claude (pid 31) | in / | "John" ['unlock', 'reject']
+click 2 unlock
+close 2
+card 3 GPG key requested: no usable KeePassXC entry | claude (pid 31) | in / | "John" | No logins found. The entry needs the URL gpg://FFFF456789ABCDEF0123456789ABCDEF01234567.key and must not be expired or denied. ['type', 'reject']
+click 3 reject
+close 3
+card 4 GPG key requested: no usable KeePassXC entry | claude (pid 31) | in / | "John" | No logins found. The entry needs the URL gpg://DBF173EA25854972C467E4E97D0A61E79E11AD00.key and must not be expired or denied. ['type', 'reject']
+
+==> /tmp/kpxc.7OKBCq/import.log <==
+Successfully imported database.
+
+==> /tmp/kpxc.7OKBCq/keepassxc.log <==
+
+==> /tmp/kpxc.7OKBCq/locked.log <==
+
+==> /tmp/kpxc.7OKBCq/notifications.log <==
+
+==> /tmp/kpxc.7OKBCq/wrapper.log <==
+pinentry-keepassxc: waiting: the database is locked
+pinentry-keepassxc: rejected in the notification
+pinentry-keepassxc: waiting: cannot connect to /tmp/kpxc.7OKBCq/run/app/org.keepassxc.KeePassXC/org.keepassxc.KeePassXC.BrowserServer: Connection refused (os error 111)
+pinentry-keepassxc: waiting: No logins found
+pinentry-keepassxc: rejected in the notification
+pinentry-keepassxc: waiting: No logins found

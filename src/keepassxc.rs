@@ -1,5 +1,4 @@
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
-use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -9,8 +8,9 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use crypto_box::aead::{Aead, AeadCore, OsRng};
 use crypto_box::{Nonce, PublicKey, SalsaBox, SecretKey};
 use serde_json::{json, Value};
+use zeroize::Zeroizing;
 
-use crate::state::{lock, ID, ID_KEY, KEYGRIP, PUSH_GROUP, STORE_TYPED};
+use crate::state::{lock, ID, ID_KEY};
 
 const SOCKET_NAME: &str = "org.keepassxc.KeePassXC.BrowserServer";
 const APP_SOCKET_DIR: &str = "app/org.keepassxc.KeePassXC";
@@ -31,6 +31,8 @@ pub enum Failure {
     /// No entry, or one that is expired or denied for good: KeePassXC does not
     /// tell them apart.
     Missing(String),
+    /// There is an entry, but nothing in it.
+    NoPassword,
     Denied,
     Busy,
     /// The caller stopped waiting.
@@ -43,6 +45,7 @@ impl std::fmt::Display for Failure {
         formatter.write_str(match self {
             Self::Unreachable(text) | Self::Missing(text) | Self::Other(text) => text,
             Self::Locked => "the database is locked",
+            Self::NoPassword => "the entry has no password",
             Self::Denied => "denied in KeePassXC",
             Self::Busy => "KeePassXC is busy with another dialog",
             Self::Abandoned => "nobody is waiting for the answer",
@@ -90,11 +93,11 @@ fn socket_candidates_in(runtime_dir: &Path, home_dir: &Path) -> Vec<PathBuf> {
 
 /// gpg-agent passes on only part of the environment, and the runtime directory
 /// is not in it.
-fn runtime_dir(dirs: &directories::BaseDirs) -> Option<PathBuf> {
-    dirs.runtime_dir().map(Path::to_path_buf).or_else(|| {
-        let uid = std::fs::metadata("/proc/self").ok()?.uid();
-        Some(PathBuf::from(format!("/run/user/{uid}")))
-    })
+fn runtime_dir(dirs: &directories::BaseDirs) -> PathBuf {
+    dirs.runtime_dir().map_or_else(
+        || PathBuf::from(format!("/run/user/{}", rustix::process::getuid())),
+        Path::to_path_buf,
+    )
 }
 
 fn socket_candidates() -> Vec<PathBuf> {
@@ -102,7 +105,7 @@ fn socket_candidates() -> Vec<PathBuf> {
         return vec![PathBuf::from(explicit)];
     }
     directories::BaseDirs::new()
-        .and_then(|dirs| Some(socket_candidates_in(&runtime_dir(&dirs)?, dirs.home_dir())))
+        .map(|dirs| socket_candidates_in(&runtime_dir(&dirs), dirs.home_dir()))
         .unwrap_or_default()
 }
 
@@ -294,6 +297,7 @@ impl<'a> Session<'a> {
         let plaintext = self
             .keybox
             .decrypt(Nonce::from_slice(&response_nonce), ciphertext.as_slice())
+            .map(Zeroizing::new)
             .map_err(|_| "decryption failed".to_string())?;
         serde_json::from_slice(&plaintext)
             .map_err(|error| Failure::Other(format!("invalid reply: {error}")))
@@ -408,11 +412,11 @@ pub fn launch() -> bool {
 }
 
 /// One attempt. KeePassXC may keep it waiting for as long as a dialog is open.
-pub fn lookup(query: &Query) -> Result<String> {
+pub fn lookup(query: &Query) -> Result<Zeroizing<String>> {
     let mut session = Session::open(query)?;
     let (id, id_key) = session.ensure_association()?;
     let asked = Instant::now();
-    let response = session.send(
+    let mut response = session.send(
         "get-logins",
         &json!({
             "url": format!("gpg://{}", query.host),
@@ -422,10 +426,9 @@ pub fn lookup(query: &Query) -> Result<String> {
     if let Some(failure) = refusal(&response) {
         return Err(failure);
     }
-    let entries = response
-        .get("entries")
-        .and_then(Value::as_array)
-        .ok_or_else(|| format!("no logins: {response}"))?;
+    let Some(entries) = response.get_mut("entries").and_then(Value::as_array_mut) else {
+        return Err(Failure::Other("KeePassXC sent no entries".to_string()));
+    };
     if entries.is_empty() {
         return Err(if asked.elapsed() < FASTEST_CLICK {
             Failure::Busy
@@ -433,86 +436,55 @@ pub fn lookup(query: &Query) -> Result<String> {
             Failure::Denied
         });
     }
-    entries
-        .iter()
-        .find_map(|entry| entry.get("password").and_then(Value::as_str))
-        .filter(|password| !password.is_empty())
-        .map(str::to_string)
-        .ok_or_else(|| Failure::Missing("The entry has no password".to_string()))
+    // Taken out of the reply and not copied, so each one is wiped when dropped.
+    let passwords: Vec<Zeroizing<String>> = entries
+        .iter_mut()
+        .filter_map(|entry| match entry.get_mut("password").map(Value::take) {
+            Some(Value::String(password)) => Some(Zeroizing::new(password)),
+            _ => None,
+        })
+        .collect();
+    passwords
+        .into_iter()
+        .find(|password| !password.is_empty())
+        .ok_or(Failure::NoPassword)
 }
 
-/// Stores a passphrase the user typed into the dialog, into `push_group`.
-/// The trigger is a request without a keygrip: with a keygrip the wrapper looks
-/// the passphrase up in the database, so a typed one means the dialog was used.
-pub fn store_typed(passphrase: &str) {
-    if !*lock(&STORE_TYPED) {
-        return;
-    }
-    let keygrip = lock(&KEYGRIP).clone().unwrap_or_default();
-    if !keygrip.is_empty() && !keygrip.starts_with("--") {
-        return;
-    }
-    let Some(group) = lock(&PUSH_GROUP).clone() else {
-        eprintln!("pinentry-keepassxc: store_typed is on but push_group is not set");
-        return;
-    };
-    match store_in_group(&group, passphrase) {
-        Ok(()) => eprintln!("pinentry-keepassxc: stored the typed passphrase in group {group}"),
-        Err(error) => eprintln!("pinentry-keepassxc: cannot store the typed passphrase: {error}"),
-    }
-}
-
-/// The browser action's body. KeePassXC resolves `group` by name, so no
-/// `groupUuid` is sent: a name in that field would fail the uuid parse.
-fn set_login_request(group: &str, keygrip: &str, passphrase: &str) -> Value {
-    json!({
-        "url": format!("gpg://{keygrip}"),
-        "submitUrl": "",
-        "login": "gpg",
-        "password": passphrase,
-        "group": group,
-    })
-}
-
-/// A new entry in `group`, under the wrapper's own URL scheme. Without a
-/// keygrip there is nothing to name the entry after, so its URL is `gpg://`
-/// until the user points it at a key (`gpg://<keygrip>.key`) in KeePassXC.
-fn store_in_group(group: &str, passphrase: &str) -> Result<()> {
-    let keygrip = lock(&KEYGRIP).clone().unwrap_or_default();
-    let client_id = new_client_id();
-    let mut session = Session::open(&Query {
-        host: "",
-        client_id: &client_id,
-        unlock: Unlock::Wait,
-        abandoned: &|| false,
-    })?;
+/// Adds an entry without a password, for the user to fill in. KeePassXC takes
+/// the title from the URL and puts it into its group for browser passwords.
+pub fn create_entry(query: &Query, url: &str, user: &str) -> Result<()> {
+    let mut session = Session::open(query)?;
     session.ensure_association()?;
-    let response = session.send("set-login", &set_login_request(group, &keygrip, passphrase))?;
-    if is_true(&response) {
-        Ok(())
-    } else {
-        Err(Failure::Other(format!("set-login failed: {response}")))
+    let response = session.send(
+        "set-login",
+        &json!({ "url": url, "submitUrl": url, "login": user, "password": "" }),
+    )?;
+    match refusal(&response) {
+        Some(failure) => Err(failure),
+        None if is_true(&response) => Ok(()),
+        None => Err(Failure::Other(format!("set-login failed: {response}"))),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
-    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
     use std::thread::{sleep, JoinHandle};
 
     use super::*;
-    use crate::harness::{serial, EnvGuard, TempDir};
+    use crate::harness::{executable, serial, EnvGuard, TempDir};
 
     /// The host is the bare grip: what the label adds is tested elsewhere.
+    const QUERY: Query = Query {
+        host: GRIP,
+        client_id: "client",
+        unlock: Unlock::Ask,
+        abandoned: &|| false,
+    };
+
     fn try_lookup() -> Result<String> {
-        lookup(&Query {
-            host: GRIP,
-            client_id: "client",
-            unlock: Unlock::Ask,
-            abandoned: &|| false,
-        })
+        lookup(&QUERY).map(|passphrase| passphrase.to_string())
     }
 
     const SOCKET_VAR: &str = "KEEPASSXC_BROWSER_SOCKET_PATH";
@@ -681,26 +653,18 @@ mod tests {
         server.join().expect("the fake server")
     }
 
-    /// The state a GETPIN arrives in: a fresh association key and a keygrip.
-    fn ready(keygrip: Option<&str>) {
-        reset_state();
+    /// The state a GETPIN arrives in: a fresh association key.
+    fn ready() {
+        *lock(&ID) = None;
         *lock(&ID_KEY) = Some(SECRET.to_string());
-        *lock(&KEYGRIP) = keygrip.map(str::to_string);
     }
 
     /// A GETPIN in the state a lookup starts in, against a scripted server.
     fn with_replies(name: &str, replies: &[(&str, Value)], body: impl FnOnce()) -> Seen {
         session(name, replies, || {
-            ready(Some(GRIP));
+            ready();
             body();
         })
-    }
-
-    /// The state in which the wrapper would store a typed passphrase.
-    fn ready_to_store() {
-        ready(None);
-        *lock(&STORE_TYPED) = true;
-        *lock(&PUSH_GROUP) = Some("GPG".to_string());
     }
 
     /// One client call against a server that has only a key exchange and a
@@ -714,7 +678,7 @@ mod tests {
         let socket_path = dir.path().join("socket");
         let _env = socket_env(&socket_path);
         let server = start(&socket_path);
-        ready(Some(GRIP));
+        ready();
         body();
         let _ = server.join();
     }
@@ -730,14 +694,6 @@ mod tests {
             },
             body,
         );
-    }
-
-    fn reset_state() {
-        *lock(&ID) = None;
-        *lock(&ID_KEY) = None;
-        *lock(&KEYGRIP) = None;
-        *lock(&PUSH_GROUP) = None;
-        *lock(&STORE_TYPED) = false;
     }
 
     #[test]
@@ -839,16 +795,6 @@ mod tests {
             let error = read_message(&mut Cursor::new(bytes), &|| false).expect_err("a bad reply");
             assert!(error.to_string().contains(expected), "{error}");
         }
-    }
-
-    #[test]
-    fn builds_a_set_login_body_for_the_group() {
-        let body = set_login_request("GPG", "ABC123", "s3cret");
-        assert_eq!(body["url"], "gpg://ABC123");
-        assert_eq!(body["login"], "gpg");
-        assert_eq!(body["password"], "s3cret");
-        assert_eq!(body["group"], "GPG");
-        assert!(body.get("groupUuid").is_none());
     }
 
     #[test]
@@ -998,7 +944,7 @@ mod tests {
         let socket = dir.path().join("socket");
         let _env = socket_env(&socket);
         let server = fake_server(&socket, &[("associate", json!({"id": "assoc-id"}))]);
-        ready(Some(GRIP));
+        ready();
         try_lookup().expect_err("no entries in the reply");
         let saved = std::fs::read_to_string(dir.path().join("pinentry-keepassxcrc"));
         assert!(saved.expect("the association").contains("assoc-id"));
@@ -1029,7 +975,7 @@ mod tests {
     }
 
     #[test]
-    fn ignores_entries_without_a_passphrase() {
+    fn tells_an_entry_without_a_password_from_a_missing_one() {
         let _serial = serial();
         let seen = with_replies(
             "empty-entries",
@@ -1041,10 +987,7 @@ mod tests {
                 ),
             ],
             || {
-                assert_eq!(
-                    try_lookup(),
-                    Err(Failure::Missing("The entry has no password".to_string()))
-                );
+                assert_eq!(try_lookup(), Err(Failure::NoPassword));
             },
         );
         assert_eq!(seen.bodies[1]["url"], format!("gpg://{GRIP}"));
@@ -1170,59 +1113,38 @@ mod tests {
     }
 
     #[test]
-    fn stores_a_typed_passphrase_in_the_push_group() {
+    fn creates_an_entry_for_the_user_to_fill_in() {
         let _serial = serial();
-        let seen = session(
-            "store",
-            &[
+        for (name, reply, created) in [
+            ("create", json!({"success": "true"}), true),
+            ("create-odd", json!({"success": "false"}), false),
+            ("create-locked", json!({"errorCode": "1"}), false),
+        ] {
+            let replies = [
                 ("associate", json!({"id": "assoc-id"})),
-                ("set-login", json!({"success": true})),
-            ],
-            || {
-                ready_to_store();
-                store_typed("typed-secret");
-            },
-        );
-        assert_eq!(seen.actions, ["associate", "set-login"]);
-        assert_eq!(seen.bodies[1]["group"], "GPG");
-        assert_eq!(seen.bodies[1]["password"], "typed-secret");
-        assert_eq!(seen.bodies[1]["url"], "gpg://");
+                ("set-login", reply),
+            ];
+            let seen = with_replies(name, &replies, || {
+                let result = create_entry(&QUERY, "gpg://ABC.key", "John <john@example.org>");
+                assert_eq!(result.is_ok(), created, "{result:?}");
+            });
+            assert_eq!(seen.actions, ["associate", "set-login"]);
+            assert_eq!(seen.bodies[1]["url"], "gpg://ABC.key");
+            assert_eq!(seen.bodies[1]["login"], "John <john@example.org>");
+            assert_eq!(seen.bodies[1]["password"], "");
+        }
     }
 
+    /// The reply may hold passphrases, so a message must not repeat it.
     #[test]
-    fn reports_an_entry_that_keepassxc_refuses_to_store() {
+    fn an_odd_reply_is_not_quoted() {
         let _serial = serial();
-        let seen = session(
-            "store-refused",
-            &[
-                ("associate", json!({"id": "assoc-id"})),
-                ("set-login", json!({"success": false})),
-            ],
-            || {
-                ready_to_store();
-                store_typed("typed-secret");
-            },
-        );
-        assert_eq!(seen.bodies[1]["submitUrl"], "");
-    }
-
-    #[test]
-    fn stores_nothing_while_the_levers_are_off() {
-        let _serial = serial();
-        ready(None);
-        // Opt-in off: no socket needed, so a connection attempt would fail loudly.
-        let _env = EnvGuard::new(&[(SOCKET_VAR, Some("/nonexistent/keepassxc.sock"))]);
-        store_typed("ignored");
-
-        *lock(&STORE_TYPED) = true;
-        store_typed("ignored");
-
-        *lock(&KEYGRIP) = Some(GRIP.to_string());
-        store_typed("ignored");
-
-        *lock(&KEYGRIP) = None;
-        *lock(&PUSH_GROUP) = Some("GPG".to_string());
-        store_typed("ignored");
+        let odd = json!({"logins": [{"password": "s3cret"}]});
+        let replies = [("associate", json!({"id": "a"})), ("get-logins", odd)];
+        with_replies("odd", &replies, || {
+            let error = try_lookup().expect_err("no entries");
+            assert!(!error.to_string().contains("s3cret"), "{error}");
+        });
     }
 
     #[test]
@@ -1235,22 +1157,12 @@ mod tests {
         );
     }
 
-    fn write_launcher(dir: &Path, name: &str, exit_code: u8) {
-        let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\nexit {exit_code}\n")).expect("write a launcher");
-        let mut permissions = std::fs::metadata(&path)
-            .expect("stat the launcher")
-            .permissions();
-        permissions.set_mode(0o755);
-        std::fs::set_permissions(&path, permissions).expect("make it executable");
-    }
-
     #[test]
     fn launch_candidates_walk_path_and_wrappers() {
         let _serial = serial();
         let dir = TempDir::new("launchers");
         for name in ["keepassxc", "flatpak", "snap"] {
-            write_launcher(dir.path(), name, 0);
+            executable(&dir.path().join(name), "exit 0");
         }
         let _env = EnvGuard::new(&[
             (LAUNCH_VAR, None),
@@ -1279,7 +1191,7 @@ mod tests {
     fn a_failing_wrapper_is_not_a_launcher() {
         let _serial = serial();
         let dir = TempDir::new("no-launcher");
-        write_launcher(dir.path(), "flatpak", 1);
+        executable(&dir.path().join("flatpak"), "exit 1");
         let empty = TempDir::new("empty-path");
         let _env = EnvGuard::new(&[
             (LAUNCH_VAR, None),

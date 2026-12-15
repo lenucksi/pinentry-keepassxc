@@ -500,7 +500,9 @@ dependencies = [
  "crypto_box",
  "directories",
  "notify-rust",
+ "rustix",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]

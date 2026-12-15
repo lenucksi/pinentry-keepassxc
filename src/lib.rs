@@ -6,9 +6,19 @@ pub mod approval;
 pub mod assuan;
 pub mod config;
 pub mod keepassxc;
+pub mod keyring;
 pub mod prompt;
 pub mod requester;
 pub mod state;
+
+/// Keeps passphrases out of core dumps, and other programs of the same user out
+/// of this process: no debugger, no `/proc/<pid>/mem`.
+pub fn harden() {
+    use rustix::process::{set_dumpable_behavior, DumpableBehavior};
+    if let Err(error) = set_dumpable_behavior(DumpableBehavior::NotDumpable) {
+        eprintln!("pinentry-keepassxc: memory stays readable: {error}");
+    }
+}
 
 /// The session the pinentry wrapper runs: one agent command per line until BYE
 /// or end of input. `fn main` is only the wire to the real stdin and stdout.
@@ -68,6 +78,14 @@ pub(crate) mod harness {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// A shell script that can be run as a program.
+    pub(crate) fn executable(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).expect("write a script");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+            .expect("make it executable");
     }
 
     /// Sets environment variables and restores their previous values, so a test

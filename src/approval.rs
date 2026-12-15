@@ -4,7 +4,10 @@
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
+use zeroize::Zeroizing;
+
 use crate::keepassxc::{self, Failure, Query, Unlock};
+use crate::keyring;
 use crate::prompt::{self, Card, Choice, Hint, Shown};
 use crate::requester::Requester;
 use crate::state::{lock, DESCRIPTION, KEYGRIP, OWNER};
@@ -19,7 +22,7 @@ const HINT_DELAY: Duration = Duration::from_secs(1);
 
 #[derive(Debug, PartialEq)]
 pub enum Answer {
-    Passphrase(String),
+    Passphrase(Zeroizing<String>),
     /// The user said no, or nobody is waiting any more.
     Rejected(String),
     /// KeePassXC cannot help; the ordinary pinentry dialog may.
@@ -28,7 +31,9 @@ pub enum Answer {
 
 /// The world a request acts on, so the flow can be tested without one.
 trait World {
-    fn lookup(&mut self, unlock: Unlock) -> keepassxc::Result<String>;
+    fn lookup(&mut self, unlock: Unlock) -> keepassxc::Result<Zeroizing<String>>;
+    /// Adds an entry for the key, without a password.
+    fn create(&mut self) -> keepassxc::Result<()>;
     fn launch(&mut self) -> bool;
     fn show(&mut self, card: &Card) -> Option<Shown>;
     /// Why nobody waits for this request any more.
@@ -39,17 +44,21 @@ trait World {
 enum Need {
     Unlock,
     Entry,
+    Password,
     OtherDialog,
 }
 
+#[derive(Clone)]
 struct Details {
     host: String,
     entry_url: String,
+    /// The user name for a new entry.
+    user: String,
     who: String,
 }
 
 impl Details {
-    fn card(&self, need: Need, reason: &str) -> Card {
+    fn card(&self, need: Need, reason: &str, created: bool) -> Card {
         match need {
             Need::Unlock => Card {
                 summary: "GPG key requested: unlock KeePassXC".to_string(),
@@ -71,7 +80,22 @@ impl Details {
                     "{}\n{reason}. The entry needs the URL {} and must not be expired or denied.",
                     self.who, self.entry_url
                 ),
-                choices: vec![Choice::Type, Choice::Reject],
+                // Once is enough: a new entry that is not found was denied for
+                // good, and a second one would not change that.
+                choices: if created {
+                    vec![Choice::Type, Choice::Reject]
+                } else {
+                    vec![Choice::Create, Choice::Type, Choice::Reject]
+                },
+            },
+            Need::Password => Card {
+                summary: "GPG key requested: enter the passphrase in KeePassXC".to_string(),
+                body: format!(
+                    "{}\nOpen the entry with the URL {}, enter the passphrase of the GPG key as \
+                     its password and save it. Then continue.",
+                    self.who, self.entry_url
+                ),
+                choices: vec![Choice::Continue, Choice::Reject],
             },
         }
     }
@@ -92,14 +116,24 @@ fn decide(world: &mut impl World, details: &Details, retry: Duration) -> Answer 
     let mut tried_without_cards = false;
     let mut busy = 0;
     let mut said = None;
+    let mut created = false;
+    let mut trouble = None;
+    // The user is filling in the entry. A lookup would put an access dialog in
+    // front of them every time, so there is none until they say so.
+    let mut filling = false;
     loop {
         if let Some(reason) = world.abandoned() {
             return Answer::Rejected(reason);
         }
-        let failure = match world.lookup(unlock) {
-            Ok(passphrase) => return Answer::Passphrase(passphrase),
-            Err(failure) => failure,
+        let failure = if filling {
+            Failure::NoPassword
+        } else {
+            match world.lookup(unlock) {
+                Ok(passphrase) => return Answer::Passphrase(passphrase),
+                Err(failure) => failure,
+            }
         };
+        filling = failure == Failure::NoPassword;
         // An unlock request that never reached KeePassXC is still owed.
         if !matches!(failure, Failure::Unreachable(_)) {
             unlock = Unlock::Wait;
@@ -116,6 +150,7 @@ fn decide(world: &mut impl World, details: &Details, retry: Duration) -> Answer 
             Failure::Busy => (busy >= BUSY_IS_STUCK).then_some(Need::OtherDialog),
             Failure::Locked | Failure::Unreachable(_) => Some(Need::Unlock),
             Failure::Missing(_) => Some(Need::Entry),
+            Failure::NoPassword => Some(Need::Password),
         };
 
         // Cards can be missed; the terminal or the agent's journal keeps this.
@@ -130,10 +165,13 @@ fn decide(world: &mut impl World, details: &Details, retry: Duration) -> Answer 
                 quiet_until = Instant::now();
             }
             if let Some(need) = need.filter(|_| Instant::now() >= quiet_until) {
-                match world.show(&details.card(need, &failure.to_string())) {
+                let reason = trouble.take().unwrap_or_else(|| failure.to_string());
+                match world.show(&details.card(need, &reason, created)) {
                     Some(shown) => card = Some((need, shown)),
                     // Without notifications KeePassXC's own window has to ask.
-                    None if need == Need::Entry => return Answer::Dialog(failure.to_string()),
+                    None if matches!(need, Need::Entry | Need::Password) => {
+                        return Answer::Dialog(failure.to_string())
+                    }
                     None if need == Need::Unlock && !tried_without_cards => {
                         tried_without_cards = true;
                         unlock = Unlock::Ask;
@@ -159,6 +197,20 @@ fn decide(world: &mut impl World, details: &Details, retry: Duration) -> Answer 
                 return Answer::Rejected("rejected in the notification".to_string())
             }
             Ok(Some(Choice::Type)) => return Answer::Dialog(failure.to_string()),
+            Ok(Some(Choice::Create)) => {
+                match world.create() {
+                    Ok(()) => (created, filling) = (true, true),
+                    Err(failure) => {
+                        eprintln!("pinentry-keepassxc: cannot create the entry: {failure}");
+                        trouble = Some(format!("Cannot create the entry: {failure}"));
+                    }
+                }
+                card = None;
+            }
+            Ok(Some(Choice::Continue)) => {
+                filling = false;
+                card = None;
+            }
             Ok(Some(Choice::Unlock)) => {
                 unlock = Unlock::Ask;
                 if matches!(failure, Failure::Unreachable(_)) {
@@ -176,22 +228,38 @@ fn decide(world: &mut impl World, details: &Details, retry: Duration) -> Answer 
 }
 
 struct Desktop {
-    host: String,
+    details: Details,
     client_id: String,
     requester: Option<Requester>,
     deadline: Option<Instant>,
-    hint: Card,
 }
 
-impl World for Desktop {
-    fn lookup(&mut self, unlock: Unlock) -> keepassxc::Result<String> {
-        let hint = self.hint.clone();
+impl Desktop {
+    /// One exchange with KeePassXC, explained by a card if it takes a while.
+    fn ask<T>(
+        &self,
+        unlock: Unlock,
+        ask: impl FnOnce(&Query) -> keepassxc::Result<T>,
+    ) -> keepassxc::Result<T> {
+        let hint = self.details.hint();
         let _hint = Hint::after(HINT_DELAY, move || prompt::show(&hint));
-        keepassxc::lookup(&Query {
-            host: &self.host,
+        ask(&Query {
+            host: &self.details.host,
             client_id: &self.client_id,
             unlock,
             abandoned: &|| self.abandoned().is_some(),
+        })
+    }
+}
+
+impl World for Desktop {
+    fn lookup(&mut self, unlock: Unlock) -> keepassxc::Result<Zeroizing<String>> {
+        self.ask(unlock, keepassxc::lookup)
+    }
+
+    fn create(&mut self) -> keepassxc::Result<()> {
+        self.ask(Unlock::Wait, |query| {
+            keepassxc::create_entry(query, &self.details.entry_url, &self.details.user)
         })
     }
 
@@ -239,20 +307,28 @@ pub fn get_passphrase() -> Answer {
             .map_or_else(|| "unknown program".to_string(), Requester::describe),
         key,
     ];
+    let (keygrip, user) = match keyring::key_of(&keygrip) {
+        Some(key) => (key.keygrip, key.user),
+        None => (keygrip, String::new()),
+    };
+    let key_host = keepassxc::key_host(&keygrip);
     let details = Details {
-        host: format!("{label}.{}", keepassxc::key_host(&keygrip)),
-        entry_url: format!("gpg://{}", keepassxc::key_host(&keygrip)),
+        host: format!("{label}.{key_host}"),
+        entry_url: format!("gpg://{key_host}"),
+        // KeePassXC cannot update an entry without a user name.
+        user: Some(user)
+            .filter(|user| !user.is_empty())
+            .unwrap_or_else(|| "gpg".to_string()),
         who: who.join("\n").trim().to_string(),
     };
     let limit = std::env::var("PINENTRY_KEEPASSXC_WAIT_SECS").ok();
     let mut desktop = Desktop {
-        host: details.host.clone(),
+        details: details.clone(),
         client_id: keepassxc::new_client_id(),
         requester,
         // Checked before every attempt, so a limit of 0 still gets the first.
         deadline: parse_wait(limit.as_deref())
             .map(|limit| Instant::now() + limit.max(Duration::from_secs(1))),
-        hint: details.hint(),
     };
     decide(&mut desktop, &details, RETRY_INTERVAL)
 }
@@ -270,7 +346,10 @@ mod tests {
     /// Plays lookups and clicks back and writes down what the flow did.
     #[derive(Default)]
     struct Script {
-        lookups: VecDeque<keepassxc::Result<String>>,
+        lookups: VecDeque<keepassxc::Result<Zeroizing<String>>>,
+        /// The answer to each new entry; success unless told otherwise.
+        creations: VecDeque<keepassxc::Result<()>>,
+        created: usize,
         /// The answer to each card; a missing one leaves the card open.
         clicks: VecDeque<Option<Choice>>,
         no_cards: bool,
@@ -279,13 +358,20 @@ mod tests {
         asked: Vec<bool>,
         cards: Vec<Card>,
         closed: Rc<Cell<usize>>,
+        /// Rounds until the requester gives up.
+        patience: Option<Cell<usize>>,
         open: Vec<Sender<Option<Choice>>>,
     }
 
     impl World for Script {
-        fn lookup(&mut self, unlock: Unlock) -> keepassxc::Result<String> {
+        fn lookup(&mut self, unlock: Unlock) -> keepassxc::Result<Zeroizing<String>> {
             self.asked.push(unlock == Unlock::Ask);
             self.lookups.pop_front().unwrap_or(Err(Failure::Abandoned))
+        }
+
+        fn create(&mut self) -> keepassxc::Result<()> {
+            self.created += 1;
+            self.creations.pop_front().unwrap_or(Ok(()))
         }
 
         fn launch(&mut self) -> bool {
@@ -311,7 +397,11 @@ mod tests {
         }
 
         fn abandoned(&self) -> Option<String> {
-            self.lookups.is_empty().then(|| "gone".to_string())
+            let tired = self.patience.as_ref().is_some_and(|left| {
+                left.set(left.get() - 1);
+                left.get() == 0
+            });
+            (tired || self.lookups.is_empty()).then(|| "gone".to_string())
         }
     }
 
@@ -319,12 +409,13 @@ mod tests {
         Details {
             host: "git.claude.abc.key".to_string(),
             entry_url: "gpg://ABC.key".to_string(),
+            user: "John".to_string(),
             who: "claude → git → gpg".to_string(),
         }
     }
 
     fn script(
-        lookups: impl IntoIterator<Item = keepassxc::Result<String>>,
+        lookups: impl IntoIterator<Item = keepassxc::Result<Zeroizing<String>>>,
         clicks: impl IntoIterator<Item = Option<Choice>>,
     ) -> Script {
         Script {
@@ -339,8 +430,8 @@ mod tests {
         decide(script, &details(), Duration::from_millis(1))
     }
 
-    fn found() -> keepassxc::Result<String> {
-        Ok("s3cret".to_string())
+    fn found() -> keepassxc::Result<Zeroizing<String>> {
+        Ok(Zeroizing::new("s3cret".to_string()))
     }
 
     /// A database that opens after `attempts` lookups.
@@ -349,16 +440,16 @@ mod tests {
         script(locked.chain([found()]), clicks)
     }
 
-    fn missing() -> keepassxc::Result<String> {
+    fn missing() -> keepassxc::Result<Zeroizing<String>> {
         Err(Failure::Missing("No logins found".to_string()))
     }
 
-    fn unreachable() -> keepassxc::Result<String> {
+    fn unreachable() -> keepassxc::Result<Zeroizing<String>> {
         Err(Failure::Unreachable("no socket".to_string()))
     }
 
     fn passphrase() -> Answer {
-        Answer::Passphrase("s3cret".to_string())
+        Answer::Passphrase(Zeroizing::new("s3cret".to_string()))
     }
 
     #[test]
@@ -422,7 +513,12 @@ mod tests {
 
     #[test]
     fn the_reject_button_ends_the_request() {
-        for failure in [Err(Failure::Locked), unreachable(), missing()] {
+        for failure in [
+            Err(Failure::Locked),
+            unreachable(),
+            missing(),
+            Err(Failure::NoPassword),
+        ] {
             let mut script = script([failure, found()], [Some(Choice::Reject)]);
             assert!(matches!(run(&mut script), Answer::Rejected(_)));
             assert_eq!(script.asked.len(), 1);
@@ -441,6 +537,49 @@ mod tests {
         let mut script = script([missing(), found()], [Some(Choice::Type)]);
         assert!(matches!(run(&mut script), Answer::Dialog(_)));
         assert!(script.cards[0].body.contains("gpg://ABC.key"));
+    }
+
+    /// Each lookup would raise an access dialog over the entry being edited.
+    #[test]
+    fn a_new_entry_is_left_alone_until_the_user_continues() {
+        let mut script = script([missing(), found()], [Some(Choice::Create)]);
+        script.patience = Some(Cell::new(20));
+        assert_eq!(run(&mut script), Answer::Rejected("gone".to_string()));
+        assert_eq!((script.created, script.asked.len()), (1, 1));
+        assert_eq!(script.cards[1].choices, [Choice::Continue, Choice::Reject]);
+        assert!(script.cards[1].body.contains("gpg://ABC.key"));
+    }
+
+    #[test]
+    fn continue_looks_again_and_an_empty_entry_asks_again() {
+        let clicks = [Choice::Create, Choice::Continue, Choice::Continue];
+        let mut script = script(
+            [missing(), Err(Failure::NoPassword), found()],
+            clicks.map(Some),
+        );
+        assert_eq!(run(&mut script), passphrase());
+        assert_eq!((script.created, script.asked.len()), (1, 3));
+        assert_eq!(script.cards.len(), 3);
+    }
+
+    #[test]
+    fn creates_one_entry_per_request_at_most() {
+        let mut script = script(
+            [missing(), missing(), found()],
+            [Some(Choice::Create), Some(Choice::Continue)],
+        );
+        assert_eq!(run(&mut script), passphrase());
+        assert_eq!(script.cards[2].choices, [Choice::Type, Choice::Reject]);
+    }
+
+    #[test]
+    fn a_failed_creation_is_explained_and_can_be_repeated() {
+        let clicks = [Choice::Create, Choice::Create, Choice::Continue];
+        let mut script = script([missing(), missing(), found()], clicks.map(Some));
+        script.creations.push_back(Err(Failure::Denied));
+        assert_eq!(run(&mut script), passphrase());
+        assert_eq!(script.created, 2);
+        assert!(script.cards[1].body.contains("Cannot create the entry"));
     }
 
     #[test]
@@ -465,9 +604,11 @@ mod tests {
         assert_eq!(run(&mut opened), passphrase());
         assert_eq!(opened.asked, [false, true, false, false]);
 
-        let mut absent = script([missing(), found()], []);
-        absent.no_cards = true;
-        assert!(matches!(run(&mut absent), Answer::Dialog(_)));
+        for failure in [missing(), Err(Failure::NoPassword)] {
+            let mut absent = script([failure, found()], []);
+            absent.no_cards = true;
+            assert!(matches!(run(&mut absent), Answer::Dialog(_)));
+        }
 
         let mut closed = script([unreachable(), found()], []);
         (closed.no_cards, closed.launch_works) = (true, false);
@@ -506,11 +647,10 @@ mod tests {
     #[test]
     fn a_request_ends_with_its_limit_or_its_requester() {
         let mut desktop = Desktop {
-            host: String::new(),
+            details: details(),
             client_id: String::new(),
             requester: Requester::of(std::process::id()),
             deadline: None,
-            hint: details().hint(),
         };
         assert_eq!(desktop.abandoned(), None);
         desktop.deadline = Some(Instant::now());

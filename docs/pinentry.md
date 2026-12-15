@@ -7,7 +7,8 @@ child and forwards everything, except for these commands:
 - `OPTION owner=<pid>/<uid> <host>` — remembered; names the requesting process.
 - `OPTION allow-external-password-cache` — answered with `OK`, not forwarded.
 - `SETDESC` — remembered for the notification, then forwarded.
-- `SETKEYINFO n/<keygrip>` — remembered; the keygrip identifies the entry.
+- `SETKEYINFO n/<keygrip>` — remembered; `src/keyring.rs` finds the
+  primary key it belongs to, which identifies the entry.
   `SETKEYINFO --clear` clears it.
 - `SETERROR` after a passphrase from KeePassXC — the next `GETPIN` goes to the
   child, because the entry holds a wrong passphrase.

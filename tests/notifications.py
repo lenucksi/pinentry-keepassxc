@@ -1,7 +1,7 @@
 """A notification service that writes every card to a log and clicks a button.
 
-notifications.py <log> <click>: <click> is a file naming the action to invoke on
-the next card that offers it; without the file nobody clicks.
+notifications.py <log> <click>: each line of <click> names an action to invoke, in
+order, on the next card that offers it; without the file nobody clicks.
 """
 
 import pathlib
@@ -28,10 +28,11 @@ def log(text):
 
 
 def click(connection, card, actions):
-    if not CLICK.exists() or CLICK.read_text().strip() not in actions[::2]:
+    clicks = CLICK.read_text().split() if CLICK.exists() else []
+    if not clicks or clicks[0] not in actions[::2]:
         return False
-    action = CLICK.read_text().strip()
-    CLICK.unlink()
+    action = clicks[0]
+    CLICK.write_text("\n".join(clicks[1:]))
     log(f"click {card} {action}")
     signal = GLib.Variant("(us)", (card, action))
     connection.emit_signal(None, PATH, NAME, "ActionInvoked", signal)
