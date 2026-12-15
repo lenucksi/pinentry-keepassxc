@@ -37,6 +37,8 @@ pub enum Failure {
     Busy,
     /// The caller stopped waiting.
     Abandoned,
+    /// The same, while KeePassXC was asking for access: its dialog stays open.
+    LeftOpen,
     Other(String),
 }
 
@@ -49,6 +51,7 @@ impl std::fmt::Display for Failure {
             Self::Denied => "denied in KeePassXC",
             Self::Busy => "KeePassXC is busy with another dialog",
             Self::Abandoned => "nobody is waiting for the answer",
+            Self::LeftOpen => "nobody is waiting for the access request",
         })
     }
 }
@@ -416,13 +419,16 @@ pub fn lookup(query: &Query) -> Result<Zeroizing<String>> {
     let mut session = Session::open(query)?;
     let (id, id_key) = session.ensure_association()?;
     let asked = Instant::now();
-    let mut response = session.send(
-        "get-logins",
-        &json!({
-            "url": format!("gpg://{}", query.host),
-            "keys": [{ "id": id, "key": id_key }],
-        }),
-    )?;
+    let request = json!({
+        "url": format!("gpg://{}", query.host),
+        "keys": [{ "id": id, "key": id_key }],
+    });
+    let mut response = session
+        .send("get-logins", &request)
+        .map_err(|failure| match failure {
+            Failure::Abandoned => Failure::LeftOpen,
+            other => other,
+        })?;
     if let Some(failure) = refusal(&response) {
         return Err(failure);
     }
@@ -511,8 +517,9 @@ mod tests {
     }
 
     /// KeePassXC writes compact JSON with no line ending, so neither does this.
+    /// A client that left early is not an error.
     fn write_json(writer: &mut impl Write, value: &Value) {
-        write!(writer, "{value}").expect("write a reply");
+        let _ = write!(writer, "{value}");
     }
 
     /// Binds the socket, so the client can connect as soon as this returns, then
@@ -911,6 +918,22 @@ mod tests {
                 || assert_eq!(try_lookup(), Err(expected)),
             );
         }
+    }
+
+    #[test]
+    fn knows_when_it_leaves_an_access_request_open() {
+        let _serial = serial();
+        let replies = [
+            ("associate", json!({"id": "assoc-id"})),
+            ("get-logins", json!({"entries": [], "_delay": 700})),
+        ];
+        with_replies("left-open", &replies, || {
+            let result = lookup(&Query {
+                abandoned: &|| true,
+                ..QUERY
+            });
+            assert_eq!(result.expect_err("no answer"), Failure::LeftOpen);
+        });
     }
 
     #[test]

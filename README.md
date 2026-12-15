@@ -11,7 +11,7 @@ asked stays blocked until then.
 | open, access remembered | the passphrase is returned, nothing is shown |
 | open, not remembered | KeePassXC asks; a notification names the requester |
 | locked or not running | a notification with **Unlock KeePassXC** and **Reject** |
-| another access dialog still open | a notification that says so, with **Reject** |
+| another access request still open | a notification that says so, with **Reject** |
 | no usable entry | a notification with **Create entry**, **Type passphrase** and **Reject** |
 | entry without a password | a notification with **Continue** and **Reject** |
 
@@ -55,7 +55,10 @@ A key that gpg does not list, such as an SSH key, is looked up under its own
 keygrip. A remembered decision therefore covers signing and decrypting.
 
 **Create entry** adds an entry without a password to the group
-"KeePassXC-Browser Passwords". Title and group can be changed, the URL must stay.
+"KeePassXC-Browser Passwords". Its user name is the mail address and the
+fingerprint of the key. KeePassXC always takes the title from the URL, so the
+notification suggests a better one. Title, user name and group can be changed,
+the URL must stay.
 To add one by hand, take the first keygrip of the key from
 `gpg --list-secret-keys --with-keygrip`.
 
@@ -73,6 +76,32 @@ for that pair only. Shells, terminals and container tools are left out;
 A program can choose its own name. The label helps to tell requests apart, it
 does not protect the key from a program that lies.
 
+## Scripts and waiting
+
+Only the command that needs the key waits. There is no time limit of our own:
+
+| Event | Result |
+|---|---|
+| **Reject**, or **Deny All** in KeePassXC | gpg fails, and with it e.g. `git commit` |
+| the script times out and stops gpg | the request ends and its notification goes away |
+| only the program above gpg is stopped | the same: a gpg without its parent counts as gone |
+| nobody answers and nothing times out | it waits; `PINENTRY_KEEPASSXC_WAIT_SECS` sets a limit |
+
+* gpg-agent handles one passphrase request at a time. While one waits, any other
+  fails after 60 seconds, even with a remembered decision.
+* KeePassXC does not close an access request when the program behind it is gone.
+  A notification then says where it came from; close it with **Deny All**, without
+  **Remember**. Allowing it hands the passphrase to nobody.
+* KeePassXC shows one access request at a time. If another one is open, a
+  notification says so, and KeePassXC asks about the new one as soon as the open
+  one is answered. That answer does not decide the new request.
+* With the database open and the decision remembered, gpg works while the screen
+  is locked. By default KeePassXC locks the database together with the screen
+  and after 15 minutes without input; then a request waits.
+* **Type passphrase** opens a dialog that blocks the GNOME desktop. It cannot
+  open for a request that began while the screen was locked: reject that one and
+  run the command again.
+
 ## Security
 
 * No passphrase is logged or written to disk.
@@ -86,8 +115,6 @@ does not protect the key from a program that lies.
 * Process names are read, command lines are not: they can contain secrets.
 * The dialog never reads the passphrase from the OS keyring; gpg-agent's
   `allow-external-password-cache` is not passed on.
-* There is no time limit. A request ends when it is answered or when the
-  requesting program exits. `PINENTRY_KEEPASSXC_WAIT_SECS` sets a limit.
 * Without a notification service KeePassXC raises its own unlock window, and a
   missing entry goes straight to the dialog.
 * Packaging is discovered, not assumed: the launcher tries `keepassxc` (native),

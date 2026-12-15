@@ -85,3 +85,44 @@ fn other_programs_cannot_read_its_memory() {
     child.wait().expect("wait for the wrapper");
     assert_eq!((owner, readable), (0, false));
 }
+
+/// What gpg-agent does when its client is gone. The dialog has to go as well,
+/// and the wrapper still answers before it leaves.
+#[test]
+fn an_interrupt_ends_the_dialog_and_the_request() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use rustix::process::{kill_process, Pid, Signal};
+
+    let dir = TempDir::new("cli-interrupt");
+    let dialog = dir.path().join("pinentry");
+    let opened = dir.path().join("opened");
+    let script = format!(
+        "#!/bin/sh\necho OK ready\nread -r line\ntouch '{}'\nexec sleep 60\n",
+        opened.display()
+    );
+    std::fs::write(&dialog, script).expect("write the dialog");
+    std::fs::set_permissions(&dialog, std::fs::Permissions::from_mode(0o755))
+        .expect("make it executable");
+    let mut child = wrapper(&dir)
+        .env("PINENTRY_KEEPASSXC_PINENTRY", &dialog)
+        .spawn()
+        .expect("spawn the wrapper");
+    let mut stdin = child.stdin.take().expect("a piped stdin");
+    stdin.write_all(b"GETPIN\n").expect("write the command");
+    while !opened.exists() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let pid = Pid::from_raw(child.id().try_into().expect("a pid")).expect("a pid");
+    let started = std::time::Instant::now();
+    kill_process(pid, Signal::INT).expect("interrupt the wrapper");
+    drop(stdin);
+    let output = child.wait_with_output().expect("wait for the wrapper");
+    assert!(output.status.success(), "status {:?}", output.status);
+    assert!(
+        started.elapsed().as_secs() < 4,
+        "it was not the last resort"
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(stdout, "OK ready\nERR 83886179 cancelled\n");
+}

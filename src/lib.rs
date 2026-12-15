@@ -5,6 +5,7 @@ use std::io::{BufRead, Write};
 pub mod approval;
 pub mod assuan;
 pub mod config;
+pub mod interrupt;
 pub mod keepassxc;
 pub mod keyring;
 pub mod prompt;
@@ -78,6 +79,14 @@ pub(crate) mod harness {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// A process to end.
+    pub(crate) fn sleeper() -> std::process::Child {
+        std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .expect("sleep")
     }
 
     /// A shell script that can be run as a program.

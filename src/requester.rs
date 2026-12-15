@@ -58,6 +58,7 @@ const CARRIERS: &[&str] = &[
 #[derive(Debug, Clone, PartialEq)]
 pub struct Requester {
     pid: u32,
+    parent: u32,
     started: String,
     /// One or two host labels, nearest program first: `git.claude`.
     pub label: String,
@@ -144,12 +145,13 @@ impl Requester {
     }
 
     fn read(proc: &Path, pid: u32) -> Option<Self> {
-        let (_, _, started) = stat(proc, pid)?;
+        let (parent, _, started) = stat(proc, pid)?;
         let names = names(proc, pid);
         let mut chain = names.clone();
         chain.reverse();
         Some(Self {
             pid,
+            parent,
             started,
             label: label(&names),
             chain: chain.join(" → "),
@@ -160,13 +162,16 @@ impl Requester {
     }
 
     /// False once the process is gone, also when its pid was handed out again.
+    /// gpg outlives a killed git and then waits for a passphrase nobody needs,
+    /// so a new parent counts as gone too.
     pub fn is_alive(&self) -> bool {
         self.is_alive_in(Path::new(PROC))
     }
 
     fn is_alive_in(&self, proc: &Path) -> bool {
-        stat(proc, self.pid)
-            .is_some_and(|(_, state, started)| state != "Z" && started == self.started)
+        stat(proc, self.pid).is_some_and(|(parent, state, started)| {
+            state != "Z" && started == self.started && parent == self.parent
+        })
     }
 
     pub fn describe(&self) -> String {
@@ -262,6 +267,9 @@ mod tests {
         let requester = Requester::read(proc.path(), pid).expect("a requester");
         assert!(requester.is_alive_in(proc.path()));
         process(proc.path(), pid, 100, "gpg", "Z", 7);
+        assert!(!requester.is_alive_in(proc.path()));
+        // git was killed and left gpg behind.
+        process(proc.path(), pid, 1, "gpg", "S", 7);
         assert!(!requester.is_alive_in(proc.path()));
         process(proc.path(), pid, 100, "other", "S", 8);
         assert!(!requester.is_alive_in(proc.path()));

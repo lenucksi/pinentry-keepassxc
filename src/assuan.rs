@@ -5,6 +5,7 @@ use std::sync::Mutex;
 use zeroize::Zeroizing;
 
 use crate::approval::{get_passphrase, Answer};
+use crate::interrupt;
 use crate::requester::parse_owner;
 use crate::state::{lock, DESCRIPTION, KEYGRIP, OWNER};
 
@@ -79,6 +80,7 @@ fn spawn() -> Option<ChildPinentry> {
         .stdout(Stdio::piped())
         .spawn()
         .ok()?;
+    interrupt::set_dialog(Some(child.id()));
     let stdin = BufWriter::new(child.stdin.take()?);
     let stdout = BufReader::new(child.stdout.take()?);
     Some(ChildPinentry {
@@ -112,7 +114,12 @@ fn forward(child: &mut ChildPinentry, command: &str) -> Zeroizing<String> {
     if child.stdin.write_all(command.as_bytes()).is_err() || child.stdin.flush().is_err() {
         return Zeroizing::new("ERR 83886179 io error\n".to_string());
     }
-    read_reply(&mut child.stdout)
+    let reply = read_reply(&mut child.stdout);
+    if reply.is_empty() {
+        // It ended without an answer, or was interrupted.
+        return Zeroizing::new(CANCELLED.to_string());
+    }
+    reply
 }
 
 /// The child's reply, or `otherwise` when there is no child.
@@ -169,6 +176,7 @@ pub fn handle(command: &str, output: &mut impl Write) -> bool {
             write(output, &reply);
             if let Some(mut child) = lock(&CHILD).take() {
                 let _ = child.child.wait();
+                interrupt::set_dialog(None);
             }
             return false;
         }
@@ -221,8 +229,8 @@ pub fn handle(command: &str, output: &mut impl Write) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        escape_data, getpin, handle, init, read_reply, unescape_data, CANCELLED, CHILD, REFUSED,
-        SENT,
+        escape_data, getpin, handle, init, interrupt, read_reply, unescape_data, CANCELLED, CHILD,
+        REFUSED, SENT,
     };
     use crate::harness::{executable, serial, EnvGuard, TempDir};
     use crate::state::{lock, DESCRIPTION, KEYGRIP, OWNER};
@@ -249,6 +257,7 @@ done
         if let Some(mut child) = lock(&CHILD).take() {
             let _ = child.child.kill();
             let _ = child.child.wait();
+            interrupt::set_dialog(None);
         }
     }
 

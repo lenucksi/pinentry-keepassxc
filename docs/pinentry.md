@@ -21,3 +21,7 @@ Data lines are percent-escaped (`%`, CR, LF) as the Assuan protocol requires.
 A pinentry that cannot be started is not fatal: the wrapper answers the
 handshake itself and reports `ERR 83886179 cancelled` for `GETPIN`, so gpg
 fails instead of hanging.
+
+When the client of gpg-agent goes away, the agent sends `SIGINT` to the
+pinentry. `src/interrupt.rs` turns that, and `SIGTERM`, into the end of the
+request, so the notification closes and the child gets the signal too.

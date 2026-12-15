@@ -66,12 +66,36 @@ getpin() {
   printf '%s\n' "$@" >"$dir/click"
   printf 'OPTION owner=%s/1000 host\nSETDESC Enter:%%0A"John"\nSETKEYINFO n/%s\nGETPIN\nBYE\n' \
     "$owner" "$grip" |
-    PATH="$dir/bin:$PATH" PINENTRY_KEEPASSXC_PINENTRY=/nonexistent PINENTRY_KEEPASSXC_LAUNCH="$dir/launch" \
-      timeout 40 "$wrapper" 2>>"$dir/wrapper.log"
+    PATH="$dir/bin:$PATH" PINENTRY_KEEPASSXC_PINENTRY="$dir/${dialog:-absent}" PINENTRY_KEEPASSXC_LAUNCH="$dir/launch" \
+      timeout 40 env --default-signal=INT "$wrapper" 2>>"$dir/wrapper.log"
 }
 passphrase='D dummy 100%25 secret'
 cancelled='ERR 83886179 cancelled'
 cards() { grep -c '^card' "$dir/cards.log" || true; }
+
+# When gpg goes away, gpg-agent sends SIGINT to the pinentry. Waits for a line in
+# the log of cards first. (A background job ignores SIGINT, hence env above.)
+interrupt_after() {
+  for _ in $(seq 50); do
+    grep -q "$1" "$dir/cards.log" && break
+    sleep 0.1
+  done
+  sleep 1
+  kill -INT "$(grep -lx wrapper /proc/[0-9]*/comm 2>/dev/null | head -n 1 | cut -d/ -f3)"
+}
+
+# A dialog that opens and is never answered.
+cat >"$dir/silent" <<END
+#!/bin/sh
+echo 'OK ready'
+while read -r line; do
+  case \$line in
+    GETPIN*) echo \$\$ >"$dir/silent.pid"; exec sleep 600 ;;
+    *) echo OK ;;
+  esac
+done
+END
+chmod +x "$dir/silent"
 
 program claude
 
@@ -86,6 +110,15 @@ out=$(getpin "$grip" reject) || fail "locked: the request did not finish"
 grep -qx "$cancelled" <<<"$out" || fail "locked: not cancelled: $out"
 grep -q '^card .*unlock KeePassXC .*claude (pid .*John' "$dir/cards.log" ||
   fail "locked: the card does not say who asks for which key"
+
+# The program gave up, and gpg-agent interrupts: the card must not stay behind.
+: >"$dir/cards.log"
+getpin "$grip" >/dev/null &
+request=$!
+interrupt_after 'unlock KeePassXC'
+wait "$request" || true
+tail -n 1 "$dir/cards.log" | grep -q '^close' || fail "interrupted: the card stayed on the screen"
+
 kill "$locked"
 wait "$locked" 2>/dev/null || true
 
@@ -104,12 +137,19 @@ out=$(getpin "FFFF${grip:4}" reject) || fail "missing: the request did not finis
 grep -qx "$cancelled" <<<"$out" || fail "missing: not cancelled: $out"
 grep -q "^card .*gpg://FFFF${grip:4}.key" "$dir/cards.log" || fail "missing: no URL on the card"
 
+# The same while the pinentry dialog is open: it goes too.
+dialog=silent getpin "FFFF${grip:4}" type >/dev/null &
+request=$!
+interrupt_after 'click [0-9]* type'
+wait "$request" || true
+! kill -0 "$(cat "$dir/silent.pid")" 2>/dev/null || fail "interrupted: the dialog stayed on the screen"
+
 # Create entry: one entry for the whole key, found through the keygrip of its
 # subkey, empty, and no access dialog while the user fills it in.
 out=$(getpin "$john_decrypt" create reject) || fail "create: the request did not finish"
 grep -qx "$cancelled" <<<"$out" || fail "create: not cancelled: $out"
-grep -q '^card .*enter the passphrase in KeePassXC' "$dir/cards.log" || fail "create: no instructions"
-grep -q '"John: Test <john@example.org>","","gpg://' <<<"$(john_entries)" ||
+grep -q '^card .*enter the passphrase in KeePassXC.*Suggested title: GPG john@example.org' "$dir/cards.log" || fail "create: no instructions"
+grep -q '"john@example.org 43486EE9BD94F25337E37213C4821091774BFD37","","gpg://' <<<"$(john_entries)" ||
   fail "create: wrong entry: $(john_entries)"
 # The next request finds it: KeePassXC asks for access and there is no second one.
 before=$(grep -c 'no usable KeePassXC entry' "$dir/cards.log")
@@ -142,16 +182,18 @@ kill "$owner"
 wait "$owner" 2>/dev/null || true
 wait "$request" || fail "other: did not notice that the program is gone"
 grep -qx "$cancelled" "$dir/other.out" || fail "other: not cancelled"
-tail -n 1 "$dir/cards.log" | grep -q '^close' || fail "other: the hint stayed on the screen"
+tail -n 1 "$dir/cards.log" | grep -q '^card .*request ended.*Deny All.*other (pid.* \[\]$' ||
+  fail "other: nothing explains the access request that stays open"
+tail -n 2 "$dir/cards.log" | head -n 1 | grep -q '^close' || fail "other: the hint stayed on the screen"
 
 # That dialog is still open and KeePassXC allows only one: say so, do not hang.
 program third
 out=$(getpin "$grip" reject) || fail "busy: the request did not finish"
 grep -qx "$cancelled" <<<"$out" || fail "busy: not cancelled: $out"
-grep -q '^card .*another KeePassXC dialog is open .*third (pid' "$dir/cards.log" ||
+grep -q '^card .*another access request is open in KeePassXC .*third (pid' "$dir/cards.log" ||
   fail "busy: no card"
 
 grep -q 'waiting: No logins found' "$dir/wrapper.log" || fail "the log does not say what it waits for"
 ! grep -q 'Failed to read proxy message' "$dir/keepassxc.log" || fail "KeePassXC complains about our messages"
 
-echo "ok: $(keepassxc --version): locked, closed, allowed, missing, create, other program, busy"
+echo "ok: $(keepassxc --version): locked, closed, allowed, missing, interrupted, create, other program, busy"

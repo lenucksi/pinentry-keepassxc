@@ -7,7 +7,18 @@ use std::process::{Command, Stdio};
 pub struct Key {
     /// The keygrip of the primary key.
     pub keygrip: String,
+    pub fingerprint: String,
     pub user: String,
+}
+
+impl Key {
+    /// The mail address, or the whole user id when it has none.
+    pub fn name(&self) -> &str {
+        self.user
+            .rsplit_once('<')
+            .and_then(|(_, rest)| rest.split_once('>'))
+            .map_or(self.user.as_str(), |(mail, _)| mail)
+    }
 }
 
 /// User ids come with `:` and control characters written as `\x3a`.
@@ -33,13 +44,17 @@ fn unescape(field: &str) -> String {
 }
 
 fn find(listing: &str, keygrip: &str) -> Option<Key> {
-    let (mut primary, mut user, mut found) = (None, None, false);
+    let (mut primary, mut fingerprint, mut user) = (None, None, None);
+    let mut found = false;
     for line in listing.lines() {
         let fields: Vec<&str> = line.split(':').collect();
         let value = fields.get(9).copied().unwrap_or_default();
         match fields[0] {
             "pub" if found => break,
-            "pub" => (primary, user) = (None, None),
+            "pub" => (primary, fingerprint, user) = (None, None, None),
+            "fpr" => {
+                fingerprint.get_or_insert(value);
+            }
             "grp" => {
                 primary.get_or_insert(value);
                 found |= value == keygrip;
@@ -51,6 +66,7 @@ fn find(listing: &str, keygrip: &str) -> Option<Key> {
     }
     Some(Key {
         keygrip: primary.filter(|_| found)?.to_string(),
+        fingerprint: fingerprint.unwrap_or_default().to_string(),
         user: user.unwrap_or_default(),
     })
 }
@@ -82,6 +98,7 @@ mod tests {
     fn john() -> Option<Key> {
         Some(Key {
             keygrip: JOHN.to_string(),
+            fingerprint: "43486EE9BD94F25337E37213C4821091774BFD37".to_string(),
             user: "John: Test <john@example.org>".to_string(),
         })
     }
@@ -91,7 +108,8 @@ mod tests {
         assert_eq!(find(LISTING, JOHN), john());
         assert_eq!(find(LISTING, JOHN_DECRYPT), john());
         let bob = find(LISTING, BOB).expect("the second key");
-        assert_eq!((bob.keygrip.as_str(), &bob.user[..3]), (BOB, "Bob"));
+        assert_eq!((bob.keygrip.as_str(), bob.name()), (BOB, "bob@example.org"));
+        assert_eq!(bob.fingerprint, "9DB78A996D0DA2050129D674A99259596302DD7D");
     }
 
     #[test]
@@ -103,7 +121,7 @@ mod tests {
     #[test]
     fn skips_a_revoked_name() {
         let listing = "pub:\ngrp:::::::::A:\nuid:r::::::::Old:\nuid:-::::::::New:\n";
-        assert_eq!(find(listing, "A").expect("a key").user, "New");
+        assert_eq!(find(listing, "A").expect("a key").name(), "New");
     }
 
     #[test]

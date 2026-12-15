@@ -48,7 +48,10 @@ Observed with KeePassXC 2.8.0:
   host. A subdomain matches its parent only below a registrable name, hence the
   `.key` suffix.
 - `triggerUnlock` raises the unlock dialog. Closing that dialog re-arms it.
-- `set-login` accepts an empty password. The title becomes the host of the URL,
-  and a group needs its UUID: a name alone goes to the default group. Additional
+- `set-login` accepts an empty password. The title becomes the host of the URL
+  and cannot be given (`keepassxc-cli` works on the file, not on the running
+  program), and a group needs its UUID: a name alone goes to the default group. Additional
   URLs cannot be set; the browser extension does not send any either.
 - An entry without a password still raises the access dialog.
+- An access request stays open when its client disconnects. Only an answer or
+  locking the database closes it.

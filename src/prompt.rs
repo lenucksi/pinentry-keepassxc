@@ -96,6 +96,15 @@ fn choice_of(response: &NotificationResponse) -> Option<Choice> {
     Choice::ALL.into_iter().find(|choice| choice.id() == id)
 }
 
+/// A note that outlives this process. It asks nothing, so it is not urgent.
+pub fn leave(card: &Card) {
+    let mut note = build(card);
+    note.urgency(Urgency::Normal).timeout(Timeout::Default);
+    if let Err(error) = note.show() {
+        eprintln!("pinentry-keepassxc: cannot notify: {error}");
+    }
+}
+
 /// `None` when there is no notification service to ask through.
 pub fn show(card: &Card) -> Option<Shown> {
     let handle = build(card).show().ok()?;
@@ -201,6 +210,7 @@ mod tests {
         let _serial = serial();
         let _env = EnvGuard::new(&[("DBUS_SESSION_BUS_ADDRESS", Some("unix:path=/nonexistent"))]);
         assert!(show(&card()).is_none());
+        leave(&card());
     }
 
     fn counting_hint(delay: Duration) -> (Hint, Arc<AtomicUsize>, Arc<AtomicUsize>) {
