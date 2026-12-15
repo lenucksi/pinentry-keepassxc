@@ -27,26 +27,31 @@ def log(text):
         file.write(text.replace("\n", " | ") + "\n")
 
 
-def click(connection, card, actions):
+def click(connection, sender, card, actions):
     clicks = CLICK.read_text().split() if CLICK.exists() else []
     if not clicks or clicks[0] not in actions[::2]:
         return False
     action = clicks[0]
     CLICK.write_text("\n".join(clicks[1:]))
     log(f"click {card} {action}")
-    signal = GLib.Variant("(us)", (card, action))
-    connection.emit_signal(None, PATH, NAME, "ActionInvoked", signal)
+    # GNOME sends these three in one go, and to the sender of the card only.
+    for signal, value in (
+        ("ActivationToken", GLib.Variant("(us)", (card, "token"))),
+        ("ActionInvoked", GLib.Variant("(us)", (card, action))),
+        ("NotificationClosed", GLib.Variant("(uu)", (card, 2))),
+    ):
+        connection.emit_signal(sender, PATH, NAME, signal, value)
     return False
 
 
-def call(connection, _sender, _path, _interface, method, arguments, invocation):
+def call(connection, sender, _path, _interface, method, arguments, invocation):
     global cards
     if method == "Notify":
         _app, replaces, _icon, summary, body, actions, _hints, _timeout = arguments
         if not replaces:
             cards += 1
             log(f"card {cards} {summary} | {body} {actions[::2]}")
-            GLib.timeout_add(300, click, connection, cards, actions)
+            GLib.timeout_add(300, click, connection, sender, cards, actions)
         invocation.return_value(GLib.Variant("(u)", (replaces or cards,)))
     else:
         log(f"close {arguments[0]}")

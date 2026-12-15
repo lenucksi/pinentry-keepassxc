@@ -18,3 +18,9 @@ zeroize = "1"
 
 [profile.release]
 strip = true
+
+# 4.19.0 plus one change in src/xdg/zbus_rs.rs: one signal stream for the whole
+# wait. The released crate drops a click when the server closes the card in the
+# same moment, as GNOME does. Remove this once a release contains the fix.
+[patch.crates-io]
+notify-rust = { path = "vendor/notify-rust" }
