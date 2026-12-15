@@ -497,6 +497,7 @@ dependencies = [
  "base64",
  "crypto_box",
  "directories",
+ "futures-lite",
  "notify-rust",
  "rustix",
  "serde_json",

@@ -1,9 +1,11 @@
 //! Desktop notifications that a request waits on.
 
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use futures_lite::future::block_on;
 use notify_rust::{Notification, NotificationResponse, Timeout, Urgency};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -107,25 +109,19 @@ pub fn leave(card: &Card) {
 
 /// `None` when there is no notification service to ask through.
 pub fn show(card: &Card) -> Option<Shown> {
-    let handle = build(card).show().ok()?;
-    let id = handle.id();
+    // Waiting and closing share one handle: GNOME lets only the connection that
+    // showed a card close it.
+    let handle = Arc::new(build(card).show().ok()?);
+    let waiting = Arc::clone(&handle);
     let (sender, events) = channel();
     std::thread::spawn(move || {
-        let _ = handle.wait_for_response(|response: &NotificationResponse| {
+        block_on(waiting.wait_for_action_async(|response| {
             let _ = sender.send(choice_of(response));
-        });
+        }));
     });
-    // Waiting consumes the handle and the crate closes only through one, so the
-    // card is replaced by itself to get a second handle on the same id.
-    let mut again = build(card);
-    again.id(id);
     Some(Shown {
         events,
-        close: Some(Box::new(move || {
-            if let Ok(handle) = again.show() {
-                handle.close();
-            }
-        })),
+        close: Some(Box::new(move || block_on(handle.close_async()))),
     })
 }
 
@@ -164,7 +160,6 @@ impl Drop for Hint {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
 
     use notify_rust::CloseReason;
 

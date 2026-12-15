@@ -20,6 +20,7 @@ XML = """<node><interface name="org.freedesktop.Notifications">
 <method name="CloseNotification"><arg type="u" direction="in"/></method>
 </interface></node>"""
 cards = 0
+owners = {}
 
 
 def log(text):
@@ -41,20 +42,28 @@ def click(connection, sender, card, actions):
         ("NotificationClosed", GLib.Variant("(uu)", (card, 2))),
     ):
         connection.emit_signal(sender, PATH, NAME, signal, value)
+    del owners[card]
     return False
 
 
 def call(connection, sender, _path, _interface, method, arguments, invocation):
     global cards
-    if method == "Notify":
+    card = arguments[1] if method == "Notify" else arguments[0]
+    if card and owners.get(card) != sender:
+        # GNOME lets only the connection that showed a card change it.
+        log(f"refused {method} {card}")
+        invocation.return_dbus_error(f"{NAME}.Error", "Invalid notification ID")
+    elif method == "Notify":
         _app, replaces, _icon, summary, body, actions, _hints, _timeout = arguments
         if not replaces:
             cards += 1
+            owners[cards] = sender
             log(f"card {cards} {summary} | {body} {actions[::2]}")
             GLib.timeout_add(300, click, connection, sender, cards, actions)
         invocation.return_value(GLib.Variant("(u)", (replaces or cards,)))
     else:
-        log(f"close {arguments[0]}")
+        log(f"close {card}")
+        del owners[card]
         invocation.return_value(None)
 
 
