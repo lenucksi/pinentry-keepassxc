@@ -1,0 +1,11 @@
+$ bash scripts/dev.sh cargo fmt --check
+Diff in /work/src/config.rs:80:
+     }
+ }
+ 
+-fn _format_violation(){let x=1;}
++fn _format_violation() {
++    let x = 1;
++}
+ 
+EXIT=1

@@ -1,0 +1,80 @@
+info: cargo-llvm-cov currently setting cfg(coverage); you can opt-out it by passing --no-cfg-coverage
+   Compiling pinentry-keepassxc v0.4.0 (/work)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.96s
+     Running unittests src/lib.rs (/target/llvm-cov-target/debug/build/pinentry-keepassxc/d1f0b477d79c3898/out/pinentry_keepassxc-d1f0b477d79c3898)
+
+running 48 tests
+test config::tests::ignores_a_non_boolean_store_typed ... ok
+test config::tests::accepts_complete_config ... ok
+test config::tests::rejects_broken_json ... ok
+test config::tests::rejects_missing_key ... ok
+test config::tests::reads_the_opt_in_levers ... ok
+test config::tests::an_empty_push_group_comes_back_as_none ... ok
+test config::tests::load_ignores_a_malformed_file ... ok
+test keepassxc::tests::builds_a_set_login_body_for_the_group ... ok
+test keepassxc::tests::covers_native_flatpak_and_snap_socket_layouts ... ok
+test keepassxc::tests::detects_missing_entries ... ok
+test config::tests::load_without_a_file_keeps_the_defaults ... ok
+test keepassxc::tests::first_existing_is_none_without_sockets ... ok
+test config::tests::store_then_load_round_trips_every_key ... ok
+test config::tests::store_without_an_association_writes_nothing ... ok
+test keepassxc::tests::first_existing_prefers_the_app_socket ... ok
+test keepassxc::tests::a_failing_wrapper_is_not_a_launcher ... ok
+test config::tests::store_reports_a_directory_it_cannot_write ... ok
+test keepassxc::tests::parses_wait_override ... ok
+test keepassxc::tests::reads_a_complete_line ... ok
+test keepassxc::tests::associates_again_when_the_stored_id_is_rejected ... ok
+test keepassxc::tests::fails_the_association_when_keepassxc_sends_no_id ... ok
+test keepassxc::tests::ignores_entries_without_a_passphrase ... ok
+test keepassxc::tests::launch_candidates_prefer_the_override ... ok
+test keepassxc::tests::launch_candidates_walk_path_and_wrappers ... ok
+test keepassxc::tests::needs_a_key_grip_before_it_talks_to_keepassxc ... ok
+test keepassxc::tests::rejects_a_reply_that_is_not_utf8_or_not_json ... ok
+test keepassxc::tests::reads_a_passphrase_through_a_new_association ... ok
+test keepassxc::tests::rejects_a_host_key_that_is_not_32_bytes ... ok
+test keepassxc::tests::rejects_a_host_key_that_is_not_base64 ... ok
+test keepassxc::tests::rejects_a_key_exchange_without_a_host_key ... ok
+test keepassxc::tests::rejects_oversized_replies ... ok
+test keepassxc::tests::rejects_a_nonce_that_is_not_24_bytes ... ok
+test keepassxc::tests::rejects_a_reply_it_cannot_decrypt ... ok
+test keepassxc::tests::reports_an_entry_that_keepassxc_refuses_to_store ... ok
+test keepassxc::tests::returns_a_reply_without_an_encrypted_message_untouched ... ok
+test keepassxc::tests::returns_the_connection_error_when_no_launcher_works ... ok
+test keepassxc::tests::reuses_a_stored_association ... ok
+test keepassxc::tests::socket_candidates_honour_the_override ... ok
+test keepassxc::tests::waits_for_closed_keepassxc_and_locked_database ... ok
+test keepassxc::tests::socket_path_reports_every_candidate_it_tried ... ok
+test keepassxc::tests::stores_a_typed_passphrase_in_the_push_group ... ok
+test keepassxc::tests::stores_an_association_that_returns_an_id_without_success ... ok
+test keepassxc::tests::stores_nothing_while_the_levers_are_off ... ok
+test keepassxc::tests::waits_for_a_locked_database_and_then_gives_up ... ok
+test keepassxc::tests::waits_for_a_missing_entry_and_then_gives_up ... ok
+test state::tests::ensure_id_key_is_idempotent ... ok
+test state::tests::lock_hands_out_the_value ... ok
+test state::tests::lock_survives_a_poisoned_mutex ... ok
+
+test result: ok. 48 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.57s
+
+     Running unittests src/main.rs (/target/llvm-cov-target/debug/build/pinentry-keepassxc/49eadc6969512ada/out/pinentry_keepassxc-49eadc6969512ada)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/cli.rs (/target/llvm-cov-target/debug/build/pinentry-keepassxc/28c9c2e57a4e2a07/out/cli-28c9c2e57a4e2a07)
+
+running 1 test
+test answers_the_agent_and_exits_on_bye ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+Filename                      Regions    Missed Regions     Cover   Functions  Missed Functions  Executed       Lines      Missed Lines     Cover    Branches   Missed Branches     Cover
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+assuan.rs                         159               127    20.13%          24                17    29.17%         133               100    24.81%           0                 0         -
+config.rs                         222                 5    97.75%          29                 0   100.00%         194                 0   100.00%           0                 0         -
+keepassxc.rs                     1165                52    95.54%         137                12    91.24%         944                31    96.72%           0                 0         -
+lib.rs                             53                 3    94.34%          10                 1    90.00%          48                 3    93.75%           0                 0         -
+main.rs                             6                 0   100.00%           1                 0   100.00%           5                 0   100.00%           0                 0         -
+state.rs                           46                 0   100.00%           7                 0   100.00%          37                 0   100.00%           0                 0         -
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+TOTAL                            1651               187    88.67%         208                30    85.58%        1361               134    90.15%           0                 0         -

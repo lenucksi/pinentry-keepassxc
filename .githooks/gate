@@ -1,0 +1,6 @@
+#!/bin/sh
+# The whole gate set, in one place. This file is also the aggregate gate's
+# binding: the audit reads `prek run` here. No hook in prek.toml may call it,
+# or prek would run itself.
+set -e
+exec prek run --all-files "$@"

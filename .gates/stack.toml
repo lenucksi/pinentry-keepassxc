@@ -1,0 +1,7 @@
+# The wrapper every hook runs through, and the audit probes through, so both
+# measure the same engines. The host has no C compiler.
+runner = "bash scripts/dev.sh"
+
+# Empty on purpose: e2e builds inside the image too, and podman is not needed
+# by any engine the audit probes.
+host_only = []

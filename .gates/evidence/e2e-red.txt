@@ -1,0 +1,5 @@
+$ bash scripts/dev.sh bash -c 'cargo build --release \&\& bash tests/e2e.sh "${CARGO_TARGET_DIR:-target}/release/pinentry-keepassxc"'
+   Compiling pinentry-keepassxc v0.4.0 (/work)
+    Finished `release` profile [optimized] target(s) in 4.68s
+pinentry-keepassxc: no keygrip
+EXIT=1

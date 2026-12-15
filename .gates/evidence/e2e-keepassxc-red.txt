@@ -1,0 +1,9 @@
+$ bash scripts/e2e-keepassxc.sh <wrapper built before the protocol fix>
+    Finished `release` profile [optimized] target(s) in 0.19s
+FAIL: wrong passphrase reply: OK Pleased to meet you
+OK
+ERR 83886179 cancelled
+OK
+Successfully imported database.
+pinentry-keepassxc: read error: Resource temporarily unavailable (os error 11)
+EXIT=1

@@ -1,0 +1,10 @@
+# Cargo.lock holds crate names, versions and sha256 checksums and nothing else.
+# The generic-api-key rule reads the checksum next to "crypto_secretbox" as a
+# secret (entropy 3.75), so the lockfile is allowlisted by path instead of
+# disabling the rule for the tree.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Cargo.lock checksums are not credentials"
+paths = ['''Cargo\.lock''']

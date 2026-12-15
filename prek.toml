@@ -1,0 +1,119 @@
+# Gate set for this repository. Every hook runs inside the Wolfi image through
+# scripts/dev.sh, because the host has no C compiler: rustc cannot link there.
+# `.gates/stack.toml` names the same wrapper, so the audit probes the engines
+# where the hooks actually run. Install once: `prek install`.
+minimum_prek_version = "0.5.0"
+default_install_hook_types = ["pre-commit", "pre-push"]
+
+[[repos]]
+repo = "local"
+
+[[repos.hooks]]
+id = "cargo-fmt"
+name = "cargo fmt --check"
+language = "system"
+entry = "bash scripts/dev.sh cargo fmt --check"
+files = "\\.rs$"
+pass_filenames = false
+priority = 0
+
+[[repos.hooks]]
+id = "cargo-clippy"
+name = "cargo clippy -D warnings"
+language = "system"
+entry = "bash scripts/dev.sh cargo clippy --all-targets -- -D warnings"
+files = "\\.rs$"
+pass_filenames = false
+priority = 10
+
+[[repos.hooks]]
+id = "cargo-check"
+name = "cargo check --locked"
+language = "system"
+entry = "bash scripts/dev.sh cargo check --locked"
+files = "\\.rs$"
+pass_filenames = false
+priority = 10
+
+[[repos.hooks]]
+id = "cargo-test"
+name = "cargo test --locked"
+language = "system"
+entry = "bash scripts/dev.sh cargo test --locked"
+files = "\\.rs$"
+pass_filenames = false
+priority = 20
+
+[[repos.hooks]]
+id = "coverage"
+name = "coverage (llvm-cov, per file)"
+language = "system"
+entry = "bash scripts/dev.sh cargo llvm-cov --fail-under-file-lines 85"
+files = "\\.rs$"
+pass_filenames = false
+priority = 20
+
+[[repos.hooks]]
+id = "cargo-audit"
+name = "cargo audit"
+language = "system"
+entry = "bash scripts/dev.sh cargo audit"
+files = "^(Cargo\\.toml|Cargo\\.lock|\\.cargo/audit\\.toml)$"
+pass_filenames = false
+priority = 20
+
+[[repos.hooks]]
+id = "gitleaks"
+name = "gitleaks"
+language = "system"
+entry = "bash scripts/dev.sh gitleaks detect --source . --no-git --redact --config .gitleaks.toml"
+pass_filenames = false
+priority = 20
+
+[[repos.hooks]]
+id = "freshness"
+name = "cargo outdated"
+language = "system"
+entry = "bash scripts/dev.sh cargo outdated --exit-code 1"
+files = "^(Cargo\\.toml|Cargo\\.lock)$"
+pass_filenames = false
+priority = 20
+
+[[repos.hooks]]
+id = "architecture"
+name = "architecture boundaries"
+language = "system"
+entry = "bash scripts/dev.sh bash scripts/check-architecture.sh"
+files = "\\.rs$"
+pass_filenames = false
+priority = 20
+
+[[repos.hooks]]
+id = "duplication"
+name = "jscpd"
+language = "system"
+entry = "bash scripts/dev.sh jscpd --format rust --min-tokens 30 --min-lines 5 --exit-code 1 --fail-on-empty --reporters console src"
+pass_filenames = false
+priority = 20
+
+# The aggregate gate has no hook of its own: `.githooks/gate` is the dispatcher,
+# and a hook entry of `prek run` would run prek from inside prek.
+[[repos.hooks]]
+id = "e2e"
+name = "e2e journey"
+language = "system"
+entry = "bash scripts/dev.sh bash -c 'cargo build --release && bash tests/e2e.sh \"${CARGO_TARGET_DIR:-target}/release/pinentry-keepassxc\"'"
+files = "\\.rs$"
+pass_filenames = false
+priority = 30
+
+# The same gate against a real KeePassXC, in its own container because the
+# Wolfi image has none. After e2e: both build into the same target directory.
+[[repos.hooks]]
+id = "e2e-keepassxc"
+name = "e2e against KeePassXC"
+language = "system"
+entry = "bash scripts/e2e-keepassxc.sh"
+files = "\\.rs$|^tests/|^containers/e2e\\.|^scripts/"
+pass_filenames = false
+priority = 40
