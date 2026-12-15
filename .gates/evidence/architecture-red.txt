@@ -1,3 +1,4 @@
-$ bash scripts/dev.sh bash scripts/check-architecture.sh
-1:use std::fs;
+$ bash scripts/check-architecture.sh   # with crate::prompt named in src/keepassxc.rs
+1298:// crate::prompt
+architecture: 'notify_rust\|crate::approval\|crate::prompt' is not allowed there
 EXIT=1

@@ -33,3 +33,18 @@ The possible values of error code are:
 - 15 (ERROR\_KEEPASS\_NO\_LOGINS\_FOUND)
 - 16 (ERROR\_KEEPASS\_NO\_GROUPS\_FOUND)
 - 17 (ERROR\_KEEPASS\_CANNOT\_CREATE\_NEW\_GROUP)
+
+## What the protocol does not say
+
+Observed with KeePassXC 2.8.0:
+
+- A reply is one JSON object without a line ending. `database-locked` and
+  `database-unlocked` are sent to every client at any time.
+- `get-logins` answers with an empty `entries` list when the user clicks Deny,
+  and at once when another access dialog is already open.
+- An entry that is missing, expired or denied for good gives error 15 in all
+  three cases.
+- The access dialog shows scheme and host only, and decisions are stored per
+  host. A subdomain matches its parent only below a registrable name, hence the
+  `.key` suffix.
+- `triggerUnlock` raises the unlock dialog. Closing that dialog re-arms it.

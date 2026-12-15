@@ -10,17 +10,12 @@ id_key=$(sed -n '/KPXC_BROWSER_e2e/{n;s/.*<Value>\(.*\)<\/Value>.*/\1/p}' "$fixt
 
 # Short on purpose: a unix socket path may not exceed 108 bytes.
 dir=$(mktemp -d /tmp/kpxc.XXXXXX)
-keepassxc_pid=
-cleanup() {
-  [ -z "$keepassxc_pid" ] || kill "$keepassxc_pid" 2>/dev/null || true
-  wait 2>/dev/null || true
-  rm -rf "$dir"
-}
-trap cleanup EXIT
+# The container takes the processes with it; only the files need a hand.
+trap 'rm -rf "$dir"' EXIT
 
 fail() {
   echo "FAIL: $1" >&2
-  cat "$dir"/*.log >&2 || true
+  tail -n 30 "$dir"/*.log >&2 || true
   exit 1
 }
 
@@ -29,32 +24,94 @@ mkdir -m 700 "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$HOME"
 cp "$fixtures/keepassxc.ini" "$dir/keepassxc.ini"
 printf '{"id":"e2e","idKey":"%s"}' "$id_key" >"$XDG_CONFIG_HOME/pinentry-keepassxcrc"
 
+eval "$(dbus-daemon --session --fork --print-address | sed 's/^/export DBUS_SESSION_BUS_ADDRESS=/; s/=unix/="unix/; s/$/"/')"
+python3 "$(dirname "$0")/notifications.py" "$dir/cards.log" "$dir/click" 2>"$dir/notifications.log" &
+for _ in $(seq 50); do
+  grep -qs '^ready' "$dir/cards.log" && break
+  sleep 0.1
+done
+grep -qs '^ready' "$dir/cards.log" || fail "no notification service"
+
 keepassxc-cli import --set-key-file "$dir/key" "$fixtures/database.xml" "$dir/db.kdbx" \
   >"$dir/import.log" 2>&1 || fail "cannot import the fixture"
-keepassxc --config "$dir/keepassxc.ini" --localconfig "$dir/local.ini" \
-  --keyfile "$dir/key" "$dir/db.kdbx" >"$dir/keepassxc.log" 2>&1 &
-keepassxc_pid=$!
+start=(keepassxc --config "$dir/keepassxc.ini" --localconfig "$dir/local.ini")
+printf '#!/bin/sh\nexec %s --keyfile %s %s >>%s 2>&1\n' \
+  "${start[*]}" "$dir/key" "$dir/db.kdbx" "$dir/keepassxc.log" >"$dir/launch"
+chmod +x "$dir/launch"
 
-socket=
-for _ in $(seq 60); do
-  socket=$(find "$XDG_RUNTIME_DIR" -type s -name '*BrowserServer' -print -quit)
-  [ -z "$socket" ] || break
-  sleep 0.5
-done
-[ -n "$socket" ] || fail "KeePassXC opened no browser socket"
-
-# The wait covers the moment between the socket and the opened database.
-getpin() {
-  printf 'SETKEYINFO n/%s\nGETPIN\nBYE\n' "$1" |
-    PINENTRY_KEEPASSXC_PINENTRY=/nonexistent PINENTRY_KEEPASSXC_LAUNCH=/bin/true \
-      PINENTRY_KEEPASSXC_WAIT_SECS="$2" timeout 30 "$wrapper" 2>"$dir/wrapper.log"
+# A process with the given name, for the wrapper to find in /proc.
+program() {
+  cp /usr/bin/sleep "$dir/$1"
+  "$dir/$1" 600 &
+  owner=$!
 }
 
-out=$(getpin "$grip" 10) || fail "GETPIN for a known key did not finish"
-grep -qx 'D dummy 100%25 secret' <<<"$out" || fail "wrong passphrase reply: $out"
+# getpin <keygrip> [button to click]: the agent's side of one request.
+getpin() {
+  rm -f "$dir/click"
+  [ -z "${2:-}" ] || echo "$2" >"$dir/click"
+  printf 'OPTION owner=%s/1000 host\nSETDESC Enter:%%0A"John"\nSETKEYINFO n/%s\nGETPIN\nBYE\n' \
+    "$owner" "$1" |
+    PINENTRY_KEEPASSXC_PINENTRY=/nonexistent PINENTRY_KEEPASSXC_LAUNCH="$dir/launch" \
+      timeout 40 "$wrapper" 2>>"$dir/wrapper.log"
+}
+passphrase='D dummy 100%25 secret'
+cancelled='ERR 83886179 cancelled'
+cards() { grep -c '^card' "$dir/cards.log" || true; }
 
-out=$(getpin "FFFF${grip:4}" 0) || fail "GETPIN for an unknown key did not finish"
-grep -q '^ERR ' <<<"$out" || fail "an unknown key was not refused: $out"
-grep -q 'No logins found' "$dir/wrapper.log" || fail "KeePassXC did not answer the lookup"
+program claude
 
-echo "ok: $(keepassxc --version), known key, unknown key"
+# A locked database asks for an unlock; Reject ends the request.
+"${start[@]}" "$dir/db.kdbx" >"$dir/locked.log" 2>&1 &
+locked=$!
+for _ in $(seq 60); do
+  [ -z "$(find "$XDG_RUNTIME_DIR" -type s -name '*BrowserServer')" ] || break
+  sleep 0.5
+done
+out=$(getpin "$grip" reject) || fail "locked: the request did not finish"
+grep -qx "$cancelled" <<<"$out" || fail "locked: not cancelled: $out"
+grep -q '^card .*unlock KeePassXC .*claude (pid .*John' "$dir/cards.log" ||
+  fail "locked: the card does not say who asks for which key"
+kill "$locked"
+wait "$locked" 2>/dev/null || true
+
+# KeePassXC is closed: the request blocks, Unlock starts it, the key arrives.
+out=$(getpin "$grip" unlock) || fail "closed: the request did not finish"
+grep -qx "$passphrase" <<<"$out" || fail "closed: wrong reply: $out"
+
+# Remembered for this program: no card, no dialog.
+before=$(cards)
+out=$(getpin "$grip") || fail "allowed: the request did not finish"
+grep -qx "$passphrase" <<<"$out" || fail "allowed: wrong reply: $out"
+[ "$before" = "$(cards)" ] || fail "allowed: an unexpected card"
+
+# No entry: the card names the URL to create.
+out=$(getpin "FFFF${grip:4}" reject) || fail "missing: the request did not finish"
+grep -qx "$cancelled" <<<"$out" || fail "missing: not cancelled: $out"
+grep -q "^card .*gpg://FFFF${grip:4}.key" "$dir/cards.log" || fail "missing: no URL on the card"
+
+# Not remembered for another program: KeePassXC opens its dialog and the request
+# blocks on it, until the program gives up.
+program other
+getpin "$grip" >"$dir/other.out" &
+request=$!
+sleep 5
+kill -0 "$request" 2>/dev/null || fail "other: did not wait for the dialog: $(cat "$dir/other.out")"
+grep -q '^card .*answer in KeePassXC .*other (pid' "$dir/cards.log" || fail "other: no hint"
+kill "$owner"
+wait "$owner" 2>/dev/null || true
+wait "$request" || fail "other: did not notice that the program is gone"
+grep -qx "$cancelled" "$dir/other.out" || fail "other: not cancelled"
+tail -n 1 "$dir/cards.log" | grep -q '^close' || fail "other: the hint stayed on the screen"
+
+# That dialog is still open and KeePassXC allows only one: say so, do not hang.
+program third
+out=$(getpin "$grip" reject) || fail "busy: the request did not finish"
+grep -qx "$cancelled" <<<"$out" || fail "busy: not cancelled: $out"
+grep -q '^card .*another KeePassXC dialog is open .*third (pid' "$dir/cards.log" ||
+  fail "busy: no card"
+
+grep -q 'waiting: No logins found' "$dir/wrapper.log" || fail "the log does not say what it waits for"
+! grep -q 'Failed to read proxy message' "$dir/keepassxc.log" || fail "KeePassXC complains about our messages"
+
+echo "ok: $(keepassxc --version): locked, closed, allowed, missing, other program, busy"

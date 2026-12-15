@@ -1,8 +1,8 @@
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -15,12 +15,67 @@ use crate::state::{lock, ID, ID_KEY, KEYGRIP, PUSH_GROUP, STORE_TYPED};
 const SOCKET_NAME: &str = "org.keepassxc.KeePassXC.BrowserServer";
 const APP_SOCKET_DIR: &str = "app/org.keepassxc.KeePassXC";
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
-// A read can wait for a human: the associate dialog and the access
-// confirmation are modal and there is no way to know how long they take.
-const READ_TIMEOUT: Duration = Duration::from_secs(300);
+/// A reply can wait for a human in front of a KeePassXC dialog, so reads have no
+/// limit of their own; this is how often the wait checks whether to go on.
+const READ_TICK: Duration = Duration::from_millis(500);
+/// KeePassXC answers "no entries" both after a click on Deny and, immediately,
+/// while another access dialog is open. Nobody clicks this fast.
+const FASTEST_CLICK: Duration = Duration::from_millis(300);
 const MAX_REPLY: u64 = 1 << 20;
 
-pub type Result<T> = std::result::Result<T, String>;
+#[derive(Debug, Clone, PartialEq)]
+pub enum Failure {
+    /// No socket, or nobody behind it.
+    Unreachable(String),
+    Locked,
+    /// No entry, or one that is expired or denied for good: KeePassXC does not
+    /// tell them apart.
+    Missing(String),
+    Denied,
+    Busy,
+    /// The caller stopped waiting.
+    Abandoned,
+    Other(String),
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Unreachable(text) | Self::Missing(text) | Self::Other(text) => text,
+            Self::Locked => "the database is locked",
+            Self::Denied => "denied in KeePassXC",
+            Self::Busy => "KeePassXC is busy with another dialog",
+            Self::Abandoned => "nobody is waiting for the answer",
+        })
+    }
+}
+
+impl From<String> for Failure {
+    fn from(text: String) -> Self {
+        Self::Other(text)
+    }
+}
+
+pub type Result<T> = std::result::Result<T, Failure>;
+
+/// What one lookup needs to know.
+pub struct Query<'a> {
+    /// The host KeePassXC shows and remembers: `<requester>.<key host>`.
+    pub host: &'a str,
+    pub client_id: &'a str,
+    pub unlock: Unlock,
+    pub abandoned: &'a dyn Fn() -> bool,
+}
+
+/// KeePassXC matches a subdomain only below a registrable name, so a bare
+/// keygrip would not do: it needs the suffix.
+pub fn key_host(keygrip: &str) -> String {
+    format!("{keygrip}.key")
+}
+
+pub fn new_client_id() -> String {
+    STANDARD.encode(SalsaBox::generate_nonce(&mut OsRng).as_slice())
+}
 
 /// KeePassXC keeps its browser socket in a version- and packaging-dependent
 /// place. Order: 2.7.2+ app dir, 2.6–2.7.1 legacy name, pre-2.6 name, snap.
@@ -33,17 +88,22 @@ fn socket_candidates_in(runtime_dir: &Path, home_dir: &Path) -> Vec<PathBuf> {
     ]
 }
 
+/// gpg-agent passes on only part of the environment, and the runtime directory
+/// is not in it.
+fn runtime_dir(dirs: &directories::BaseDirs) -> Option<PathBuf> {
+    dirs.runtime_dir().map(Path::to_path_buf).or_else(|| {
+        let uid = std::fs::metadata("/proc/self").ok()?.uid();
+        Some(PathBuf::from(format!("/run/user/{uid}")))
+    })
+}
+
 fn socket_candidates() -> Vec<PathBuf> {
     if let Ok(explicit) = std::env::var("KEEPASSXC_BROWSER_SOCKET_PATH") {
         return vec![PathBuf::from(explicit)];
     }
-    match directories::BaseDirs::new() {
-        Some(dirs) => match dirs.runtime_dir() {
-            Some(runtime) => socket_candidates_in(runtime, dirs.home_dir()),
-            None => Vec::new(),
-        },
-        None => Vec::new(),
-    }
+    directories::BaseDirs::new()
+        .and_then(|dirs| Some(socket_candidates_in(&runtime_dir(&dirs)?, dirs.home_dir())))
+        .unwrap_or_default()
 }
 
 fn first_existing(candidates: &[PathBuf]) -> Option<PathBuf> {
@@ -58,23 +118,39 @@ fn socket_path() -> Result<PathBuf> {
             .map(|path| path.display().to_string())
             .collect::<Vec<_>>()
             .join(", ");
-        format!("cannot find KeePassXC socket (tried: {tried})")
+        Failure::Unreachable(format!("cannot find KeePassXC socket (tried: {tried})"))
     })
 }
 
 fn write_message(stream: &mut UnixStream, value: &Value) -> Result<()> {
-    let mut payload = value.to_string();
-    payload.push('\n');
+    // No line ending: KeePassXC logs two warnings for each one.
     stream
-        .write_all(payload.as_bytes())
-        .map_err(|error| format!("write error: {error}"))
+        .write_all(value.to_string().as_bytes())
+        .map_err(|error| Failure::Other(format!("write error: {error}")))
+}
+
+/// Blocks until KeePassXC starts to answer or the caller gives up.
+fn wait_for_reply(reader: &mut impl BufRead, abandoned: &dyn Fn() -> bool) -> Result<()> {
+    loop {
+        match reader.fill_buf() {
+            Ok(_) => return Ok(()),
+            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                if abandoned() {
+                    return Err(Failure::Abandoned);
+                }
+            }
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(error) => return Err(Failure::Other(format!("read error: {error}"))),
+        }
+    }
 }
 
 /// KeePassXC sends bare JSON objects with nothing between them, so the end of
 /// the object is the only end of the message. It also announces lock changes to
 /// every client unasked; those are not the reply and are skipped.
-fn read_message(reader: &mut impl BufRead) -> Result<Value> {
+fn read_message(reader: &mut impl BufRead, abandoned: &dyn Fn() -> bool) -> Result<Value> {
     loop {
+        wait_for_reply(reader, abandoned)?;
         let mut limited = reader.by_ref().take(MAX_REPLY);
         let value = serde_json::Deserializer::from_reader(&mut limited)
             .into_iter::<Value>()
@@ -102,29 +178,46 @@ fn is_true(response: &Value) -> bool {
     }
 }
 
-struct Session {
+/// The errors every action can come back with; anything else is the caller's.
+fn refusal(response: &Value) -> Option<Failure> {
+    let code = response.get("errorCode")?;
+    let code = code
+        .as_str()
+        .map_or_else(|| code.to_string(), str::to_string);
+    Some(match code.as_str() {
+        "1" => Failure::Locked,
+        "6" => Failure::Denied,
+        "15" => Failure::Missing("No logins found".to_string()),
+        _ => Failure::Other(format!("KeePassXC refused: {response}")),
+    })
+}
+
+struct Session<'a> {
     stream: UnixStream,
     reader: BufReader<UnixStream>,
     keybox: SalsaBox,
-    client_id: String,
+    client_id: &'a str,
     public_key: [u8; 32],
     unlock: Unlock,
+    abandoned: &'a dyn Fn() -> bool,
 }
 
-/// Whether KeePassXC may raise its unlock dialog for a locked database.
-#[derive(Clone, Copy, PartialEq)]
-enum Unlock {
+/// Whether KeePassXC may raise its unlock dialog for a locked database. Closing
+/// that dialog re-arms it, so a retry must not ask again.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Unlock {
     Ask,
     Wait,
 }
 
-impl Session {
-    fn open(unlock: Unlock) -> Result<Self> {
+impl<'a> Session<'a> {
+    fn open(query: &Query<'a>) -> Result<Self> {
         let path = socket_path()?;
-        let mut stream = UnixStream::connect(&path)
-            .map_err(|error| format!("cannot connect to {}: {error}", path.display()))?;
+        let mut stream = UnixStream::connect(&path).map_err(|error| {
+            Failure::Unreachable(format!("cannot connect to {}: {error}", path.display()))
+        })?;
         stream
-            .set_read_timeout(Some(READ_TIMEOUT))
+            .set_read_timeout(Some(READ_TICK))
             .map_err(|error| format!("cannot set read timeout: {error}"))?;
         stream
             .set_write_timeout(Some(WRITE_TIMEOUT))
@@ -137,16 +230,15 @@ impl Session {
 
         let secret = SecretKey::generate(&mut OsRng);
         let public_key = secret.public_key();
-        let client_id = STANDARD.encode(SalsaBox::generate_nonce(&mut OsRng).as_slice());
 
         let request = json!({
             "action": "change-public-keys",
             "publicKey": STANDARD.encode(public_key.as_bytes()),
             "nonce": STANDARD.encode(SalsaBox::generate_nonce(&mut OsRng).as_slice()),
-            "clientID": client_id,
+            "clientID": query.client_id,
         });
         write_message(&mut stream, &request)?;
-        let response = read_message(&mut reader)?;
+        let response = read_message(&mut reader, query.abandoned)?;
         let host_key = response
             .get("publicKey")
             .and_then(Value::as_str)
@@ -161,9 +253,10 @@ impl Session {
             stream,
             reader,
             keybox: SalsaBox::new(&PublicKey::from(host_key), &secret),
-            client_id,
+            client_id: query.client_id,
             public_key: *public_key.as_bytes(),
-            unlock,
+            unlock: query.unlock,
+            abandoned: query.abandoned,
         })
     }
 
@@ -181,7 +274,7 @@ impl Session {
             "triggerUnlock": if self.unlock == Unlock::Ask { "true" } else { "false" },
         });
         write_message(&mut self.stream, &envelope)?;
-        let response = read_message(&mut self.reader)?;
+        let response = read_message(&mut self.reader, self.abandoned)?;
 
         let (Some(message), Some(response_nonce)) = (
             response.get("message").and_then(Value::as_str),
@@ -193,7 +286,7 @@ impl Session {
             .decode(response_nonce)
             .map_err(|error| format!("invalid nonce: {error}"))?;
         if response_nonce.len() != 24 {
-            return Err("invalid nonce length".to_string());
+            return Err("invalid nonce length".to_string().into());
         }
         let ciphertext = STANDARD
             .decode(message)
@@ -202,7 +295,8 @@ impl Session {
             .keybox
             .decrypt(Nonce::from_slice(&response_nonce), ciphertext.as_slice())
             .map_err(|_| "decryption failed".to_string())?;
-        serde_json::from_slice(&plaintext).map_err(|error| format!("invalid reply: {error}"))
+        serde_json::from_slice(&plaintext)
+            .map_err(|error| Failure::Other(format!("invalid reply: {error}")))
     }
 
     fn ensure_association(&mut self) -> Result<(String, String)> {
@@ -218,9 +312,10 @@ impl Session {
             if is_true(&response) || response.get("id").is_some() {
                 return Ok((id, id_key));
             }
-            let answer = response.to_string();
-            if is_database_locked(&answer) {
-                return Err(format!("association not checked: {answer}"));
+            // A locked database rejects everything and says nothing about the
+            // association.
+            if refusal(&response) == Some(Failure::Locked) {
+                return Err(Failure::Locked);
             }
             *lock(&ID) = None;
         }
@@ -237,43 +332,16 @@ impl Session {
         let id = response
             .get("id")
             .and_then(Value::as_str)
-            .ok_or_else(|| format!("association failed: {response}"))?
+            .ok_or_else(|| match refusal(&response) {
+                Some(failure @ (Failure::Locked | Failure::Denied)) => failure,
+                _ => Failure::Other(format!("association failed: {response}")),
+            })?
             .to_string();
         *lock(&ID) = Some(id.clone());
+        // Not left to the clean exit: losing it means asking the user again.
+        crate::config::store();
         Ok((id, id_key))
     }
-}
-
-const RETRY_INTERVAL: Duration = Duration::from_secs(2);
-const DEFAULT_WAIT: Duration = Duration::from_secs(120);
-
-fn parse_wait(value: Option<&str>) -> Duration {
-    value
-        .and_then(|seconds| seconds.parse::<u64>().ok())
-        .map(Duration::from_secs)
-        .unwrap_or(DEFAULT_WAIT)
-}
-
-fn wait_limit() -> Duration {
-    parse_wait(
-        std::env::var("PINENTRY_KEEPASSXC_WAIT_SECS")
-            .ok()
-            .as_deref(),
-    )
-}
-
-/// A closed KeePassXC or a locked database is worth waiting for; a missing
-/// keygrip, a missing entry or an unreachable socket with no launcher is not.
-fn is_waitable(error: &str) -> bool {
-    is_connection_error(error) || is_database_locked(error)
-}
-
-fn is_connection_error(error: &str) -> bool {
-    error.contains("cannot connect to") || error.contains("cannot find KeePassXC socket")
-}
-
-fn is_database_locked(error: &str) -> bool {
-    error.contains("\"errorCode\":1") || error.contains("\"errorCode\":\"1\"")
 }
 
 fn program_exists(name: &str) -> bool {
@@ -323,7 +391,7 @@ fn launch_candidates() -> Vec<Vec<String>> {
     candidates
 }
 
-fn launch_keepassxc() -> bool {
+pub fn launch() -> bool {
     for candidate in launch_candidates() {
         if Command::new(&candidate[0])
             .args(&candidate[1..])
@@ -339,92 +407,38 @@ fn launch_keepassxc() -> bool {
     false
 }
 
-fn is_missing_entry(error: &str) -> bool {
-    error.contains("no matching entry")
-        || error.contains("no logins")
-        || error.contains("\"errorCode\":15")
-        || error.contains("\"errorCode\":\"15\"")
-}
-
-fn notify(summary: &str, body: &str) {
-    let _ = notify_rust::Notification::new()
-        .appname("pinentry-keepassxc")
-        .summary(summary)
-        .body(body)
-        .timeout(notify_rust::Timeout::Milliseconds(15_000))
-        .show();
-}
-
-/// Holds the agent while KeePassXC starts and the database gets unlocked.
-pub fn get_passphrase() -> Result<String> {
-    match try_get_passphrase(Unlock::Ask) {
-        Ok(passphrase) => Ok(passphrase),
-        Err(first_error) if is_waitable(&first_error) || is_missing_entry(&first_error) => {
-            let locked = is_database_locked(&first_error);
-            let missing = is_missing_entry(&first_error);
-            let launched = if locked { false } else { launch_keepassxc() };
-            if !locked && !missing && !launched {
-                return Err(first_error);
-            }
-            let keygrip = lock(&KEYGRIP).clone().unwrap_or_default();
-            let seconds = wait_limit().as_secs();
-            if missing {
-                notify(
-                    "KeePassXC: no entry for this key",
-                    &format!("Add an entry with URL gpg://{keygrip} — waiting {seconds}s."),
-                );
-            } else {
-                notify(
-                    "KeePassXC: passphrase needed",
-                    &format!("Unlock the database (keygrip {keygrip}) — waiting {seconds}s."),
-                );
-            }
-            eprintln!("pinentry-keepassxc: {first_error}; waiting for KeePassXC");
-            let deadline = Instant::now() + wait_limit();
-            loop {
-                if Instant::now() >= deadline {
-                    notify("KeePassXC: giving up", &first_error);
-                    return Err(format!("{first_error} (gave up waiting)"));
-                }
-                sleep(RETRY_INTERVAL);
-                // Dismissing the unlock dialog re-arms it, so asking again here
-                // would reopen it on every retry.
-                if let Ok(passphrase) = try_get_passphrase(Unlock::Wait) {
-                    return Ok(passphrase);
-                }
-            }
-        }
-        Err(error) => Err(error),
-    }
-}
-
-fn try_get_passphrase(unlock: Unlock) -> Result<String> {
-    let keygrip = lock(&KEYGRIP)
-        .clone()
-        .ok_or_else(|| "no keygrip".to_string())?;
-    if keygrip.is_empty() || keygrip.starts_with("--") {
-        return Err("no keygrip".to_string());
-    }
-
-    let mut session = Session::open(unlock)?;
+/// One attempt. KeePassXC may keep it waiting for as long as a dialog is open.
+pub fn lookup(query: &Query) -> Result<String> {
+    let mut session = Session::open(query)?;
     let (id, id_key) = session.ensure_association()?;
+    let asked = Instant::now();
     let response = session.send(
         "get-logins",
         &json!({
-            "url": format!("gpg://{keygrip}"),
+            "url": format!("gpg://{}", query.host),
             "keys": [{ "id": id, "key": id_key }],
         }),
     )?;
+    if let Some(failure) = refusal(&response) {
+        return Err(failure);
+    }
     let entries = response
         .get("entries")
         .and_then(Value::as_array)
         .ok_or_else(|| format!("no logins: {response}"))?;
+    if entries.is_empty() {
+        return Err(if asked.elapsed() < FASTEST_CLICK {
+            Failure::Busy
+        } else {
+            Failure::Denied
+        });
+    }
     entries
         .iter()
         .find_map(|entry| entry.get("password").and_then(Value::as_str))
         .filter(|password| !password.is_empty())
         .map(str::to_string)
-        .ok_or_else(|| "no matching entry".to_string())
+        .ok_or_else(|| Failure::Missing("The entry has no password".to_string()))
 }
 
 /// Stores a passphrase the user typed into the dialog, into `push_group`.
@@ -462,16 +476,22 @@ fn set_login_request(group: &str, keygrip: &str, passphrase: &str) -> Value {
 
 /// A new entry in `group`, under the wrapper's own URL scheme. Without a
 /// keygrip there is nothing to name the entry after, so its URL is `gpg://`
-/// until the user points it at a key in KeePassXC.
+/// until the user points it at a key (`gpg://<keygrip>.key`) in KeePassXC.
 fn store_in_group(group: &str, passphrase: &str) -> Result<()> {
     let keygrip = lock(&KEYGRIP).clone().unwrap_or_default();
-    let mut session = Session::open(Unlock::Ask)?;
+    let client_id = new_client_id();
+    let mut session = Session::open(&Query {
+        host: "",
+        client_id: &client_id,
+        unlock: Unlock::Wait,
+        abandoned: &|| false,
+    })?;
     session.ensure_association()?;
     let response = session.send("set-login", &set_login_request(group, &keygrip, passphrase))?;
     if is_true(&response) {
         Ok(())
     } else {
-        Err(format!("set-login failed: {response}"))
+        Err(Failure::Other(format!("set-login failed: {response}")))
     }
 }
 
@@ -480,13 +500,22 @@ mod tests {
     use std::io::Cursor;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
-    use std::thread::JoinHandle;
+    use std::thread::{sleep, JoinHandle};
 
     use super::*;
     use crate::harness::{serial, EnvGuard, TempDir};
 
+    /// The host is the bare grip: what the label adds is tested elsewhere.
+    fn try_lookup() -> Result<String> {
+        lookup(&Query {
+            host: GRIP,
+            client_id: "client",
+            unlock: Unlock::Ask,
+            abandoned: &|| false,
+        })
+    }
+
     const SOCKET_VAR: &str = "KEEPASSXC_BROWSER_SOCKET_PATH";
-    const WAIT_VAR: &str = "PINENTRY_KEEPASSXC_WAIT_SECS";
     const LAUNCH_VAR: &str = "PINENTRY_KEEPASSXC_LAUNCH";
     const SECRET: &str = "c2VjcmV0";
     const GRIP: &str = "ABC";
@@ -503,11 +532,10 @@ mod tests {
     }
 
     fn json_line_opt(reader: &mut impl BufRead) -> Option<Value> {
-        let mut line = String::new();
-        if reader.read_line(&mut line).ok()? == 0 {
-            return None;
-        }
-        serde_json::from_str(&line).ok()
+        serde_json::Deserializer::from_reader(reader)
+            .into_iter()
+            .next()?
+            .ok()
     }
 
     /// KeePassXC writes compact JSON with no line ending, so neither does this.
@@ -586,6 +614,7 @@ mod tests {
                     .find(|(name, _)| *name == action)
                     .map(|(_, reply)| reply.clone())
                     .unwrap_or_else(|| json!({ "success": true }));
+                sleep(Duration::from_millis(reply["_delay"].as_u64().unwrap_or(0)));
                 let nonce = SalsaBox::generate_nonce(&mut OsRng);
                 let ciphertext = keybox
                     .encrypt(&nonce, reply.to_string().as_bytes())
@@ -637,7 +666,7 @@ mod tests {
                 SOCKET_VAR,
                 Some(socket.to_str().expect("a utf-8 socket path")),
             ),
-            (WAIT_VAR, Some("0")),
+            ("XDG_CONFIG_HOME", socket.parent().and_then(Path::to_str)),
         ])
     }
 
@@ -660,7 +689,7 @@ mod tests {
     }
 
     /// A GETPIN in the state a lookup starts in, against a scripted server.
-    fn lookup(name: &str, replies: &[(&str, Value)], body: impl FnOnce()) -> Seen {
+    fn with_replies(name: &str, replies: &[(&str, Value)], body: impl FnOnce()) -> Seen {
         session(name, replies, || {
             ready(Some(GRIP));
             body();
@@ -712,29 +741,6 @@ mod tests {
     }
 
     #[test]
-    fn detects_missing_entries() {
-        assert!(is_missing_entry("no matching entry"));
-        assert!(is_missing_entry(r#"no logins: {"errorCode":15}"#));
-        assert!(is_missing_entry(r#"no logins: {"errorCode":"15"}"#));
-        assert!(!is_missing_entry("no keygrip"));
-        assert!(!is_missing_entry("cannot connect to /x"));
-    }
-
-    #[test]
-    fn waits_for_closed_keepassxc_and_locked_database() {
-        assert!(is_waitable(
-            "cannot connect to /run/user/1000/app/org.keepassxc.KeePassXC/org.keepassxc.KeePassXC.BrowserServer: No such file"
-        ));
-        assert!(is_waitable(
-            "cannot find KeePassXC socket (tried: /run/user/1000/app/…)"
-        ));
-        assert!(is_waitable(r#"association failed: {"errorCode":"1"}"#));
-        assert!(is_waitable(r#"association failed: {"errorCode":1}"#));
-        assert!(!is_waitable("no keygrip"));
-        assert!(!is_waitable("no matching entry"));
-    }
-
-    #[test]
     fn covers_native_flatpak_and_snap_socket_layouts() {
         let runtime = Path::new("/run/user/1000");
         let home = Path::new("/home/user");
@@ -772,13 +778,6 @@ mod tests {
         assert_eq!(first_existing(&candidates), None);
     }
 
-    #[test]
-    fn parses_wait_override() {
-        assert_eq!(parse_wait(Some("5")), std::time::Duration::from_secs(5));
-        assert_eq!(parse_wait(Some("nonsense")), DEFAULT_WAIT);
-        assert_eq!(parse_wait(None), DEFAULT_WAIT);
-    }
-
     /// Produced by libsodium's `crypto_box_easy`, the call KeePassXC makes, so a
     /// crate that moves the Poly1305 tag fails here and not in front of a user.
     #[test]
@@ -811,7 +810,7 @@ mod tests {
             server.write_all(b":1}}").expect("second half");
             server
         });
-        let reply = read_message(&mut BufReader::new(client)).expect("a reply");
+        let reply = read_message(&mut BufReader::new(client), &|| false).expect("a reply");
         assert_eq!(reply, json!({"a": {"b": 1}}));
         drop(writer.join().expect("the writer"));
     }
@@ -822,8 +821,8 @@ mod tests {
         let mut cursor = Cursor::new(
             br#"{"action":"database-unlocked"}{"action":"database-locked"}{"a":1}{"b":2}"#.to_vec(),
         );
-        assert_eq!(read_message(&mut cursor), Ok(json!({"a": 1})));
-        assert_eq!(read_message(&mut cursor), Ok(json!({"b": 2})));
+        assert_eq!(read_message(&mut cursor, &|| false), Ok(json!({"a": 1})));
+        assert_eq!(read_message(&mut cursor, &|| false), Ok(json!({"b": 2})));
     }
 
     #[test]
@@ -837,48 +836,9 @@ mod tests {
             (b"not json".to_vec(), "invalid reply"),
             (Vec::new(), "connection closed"),
         ] {
-            let error = read_message(&mut Cursor::new(bytes)).expect_err("a bad reply");
-            assert!(error.contains(expected), "{error}");
+            let error = read_message(&mut Cursor::new(bytes), &|| false).expect_err("a bad reply");
+            assert!(error.to_string().contains(expected), "{error}");
         }
-    }
-
-    #[test]
-    fn reports_a_read_timeout_as_a_read_error() {
-        let (_server, client) = UnixStream::pair().expect("a socket pair");
-        client
-            .set_read_timeout(Some(Duration::from_millis(10)))
-            .expect("set the timeout");
-        let error = read_message(&mut BufReader::new(client)).expect_err("a timeout");
-        assert!(error.starts_with("read error:"), "{error}");
-    }
-
-    /// Dismissing the unlock dialog re-arms it in KeePassXC, so a retry that
-    /// asked again would reopen it every two seconds.
-    #[test]
-    fn asks_for_an_unlock_once_and_not_on_every_retry() {
-        let _serial = serial();
-        let dir = TempDir::new("unlock-once");
-        let socket = dir.path().join("socket");
-        let _env = socket_env(&socket);
-        let _wait = EnvGuard::new(&[(WAIT_VAR, Some("1"))]);
-        let listener = UnixListener::bind(&socket).expect("bind the fake keepassxc socket");
-        let server = std::thread::spawn(move || {
-            [(); 2].map(|()| {
-                let (stream, _) = listener.accept().expect("accept the client");
-                let mut writer = stream.try_clone().expect("clone the client stream");
-                let mut reader = BufReader::new(stream);
-                handshake(&mut reader, &mut writer);
-                let envelope = json_line(&mut reader);
-                write_json(
-                    &mut writer,
-                    &json!({"action": "associate", "errorCode": "1", "error": "locked"}),
-                );
-                envelope["triggerUnlock"].clone()
-            })
-        });
-        ready(Some(GRIP));
-        get_passphrase().expect_err("a database that stays locked");
-        assert_eq!(server.join().expect("the fake server"), ["true", "false"]);
     }
 
     #[test]
@@ -894,7 +854,7 @@ mod tests {
     #[test]
     fn reads_a_passphrase_through_a_new_association() {
         let _serial = serial();
-        let seen = lookup(
+        let seen = with_replies(
             "associate",
             &[
                 ("associate", json!({"success": "true", "id": "assoc-id"})),
@@ -904,7 +864,7 @@ mod tests {
                 ),
             ],
             || {
-                assert_eq!(get_passphrase(), Ok("s3cret".to_string()));
+                assert_eq!(try_lookup(), Ok("s3cret".to_string()));
                 assert_eq!(lock(&ID).as_deref(), Some("assoc-id"));
             },
         );
@@ -917,7 +877,7 @@ mod tests {
     #[test]
     fn reuses_a_stored_association() {
         let _serial = serial();
-        let seen = lookup(
+        let seen = with_replies(
             "stored",
             &[
                 ("test-associate", json!({"success": true})),
@@ -925,7 +885,7 @@ mod tests {
             ],
             || {
                 *lock(&ID) = Some("assoc-id".to_string());
-                assert_eq!(try_get_passphrase(Unlock::Ask), Ok("stored".to_string()));
+                assert_eq!(try_lookup(), Ok("stored".to_string()));
             },
         );
         assert_eq!(seen.actions, ["test-associate", "get-logins"]);
@@ -935,7 +895,7 @@ mod tests {
     #[test]
     fn associates_again_when_the_stored_id_is_rejected() {
         let _serial = serial();
-        let seen = lookup(
+        let seen = with_replies(
             "rejected",
             &[
                 ("test-associate", json!({"success": false})),
@@ -944,7 +904,7 @@ mod tests {
             ],
             || {
                 *lock(&ID) = Some("stale-id".to_string());
-                assert_eq!(try_get_passphrase(Unlock::Ask), Ok("fresh".to_string()));
+                assert_eq!(try_lookup(), Ok("fresh".to_string()));
                 assert_eq!(lock(&ID).as_deref(), Some("new-id"));
             },
         );
@@ -956,7 +916,7 @@ mod tests {
     #[test]
     fn keeps_the_stored_association_while_the_database_is_locked() {
         let _serial = serial();
-        let seen = lookup(
+        let seen = with_replies(
             "locked-stored",
             &[(
                 "test-associate",
@@ -964,8 +924,8 @@ mod tests {
             )],
             || {
                 *lock(&ID) = Some("assoc-id".to_string());
-                let error = try_get_passphrase(Unlock::Ask).expect_err("a locked database");
-                assert!(is_database_locked(&error), "{error}");
+                let error = try_lookup().expect_err("a locked database");
+                assert_eq!(error, Failure::Locked);
                 assert_eq!(lock(&ID).as_deref(), Some("assoc-id"));
             },
         );
@@ -975,7 +935,7 @@ mod tests {
     #[test]
     fn stores_an_association_that_returns_an_id_without_success() {
         let _serial = serial();
-        let seen = lookup(
+        let seen = with_replies(
             "id-only",
             &[
                 ("test-associate", json!({"id": "assoc-id"})),
@@ -983,16 +943,95 @@ mod tests {
             ],
             || {
                 *lock(&ID) = Some("assoc-id".to_string());
-                assert_eq!(try_get_passphrase(Unlock::Ask), Ok("kept".to_string()));
+                assert_eq!(try_lookup(), Ok("kept".to_string()));
             },
         );
         assert_eq!(seen.actions, ["test-associate", "get-logins"]);
     }
 
+    /// The same reply means two things, and only its speed tells them apart.
+    #[test]
+    fn tells_a_denial_from_a_busy_keepassxc_by_the_time_it_took() {
+        let _serial = serial();
+        for (name, delay, expected) in
+            [("busy", 0, Failure::Busy), ("denied", 400, Failure::Denied)]
+        {
+            with_replies(
+                name,
+                &[
+                    ("associate", json!({"id": "assoc-id"})),
+                    ("get-logins", json!({"entries": [], "_delay": delay})),
+                ],
+                || assert_eq!(try_lookup(), Err(expected)),
+            );
+        }
+    }
+
+    #[test]
+    fn maps_the_error_codes_keepassxc_documents() {
+        assert_eq!(refusal(&json!({"errorCode": "1"})), Some(Failure::Locked));
+        assert_eq!(refusal(&json!({"errorCode": 6})), Some(Failure::Denied));
+        assert!(matches!(
+            refusal(&json!({"errorCode": "15"})),
+            Some(Failure::Missing(_))
+        ));
+        assert!(matches!(
+            refusal(&json!({"errorCode": "4"})),
+            Some(Failure::Other(_))
+        ));
+        assert_eq!(refusal(&json!({"entries": []})), None);
+    }
+
+    #[test]
+    fn a_refused_association_is_a_denial() {
+        let _serial = serial();
+        let refused = json!({"errorCode": "6", "error": "Action cancelled or denied"});
+        with_replies("refused", &[("associate", refused)], || {
+            assert_eq!(try_lookup(), Err(Failure::Denied));
+        });
+    }
+
+    #[test]
+    fn saves_a_new_association_before_the_lookup_is_over() {
+        let _serial = serial();
+        let dir = TempDir::new("saved");
+        let socket = dir.path().join("socket");
+        let _env = socket_env(&socket);
+        let server = fake_server(&socket, &[("associate", json!({"id": "assoc-id"}))]);
+        ready(Some(GRIP));
+        try_lookup().expect_err("no entries in the reply");
+        let saved = std::fs::read_to_string(dir.path().join("pinentry-keepassxcrc"));
+        assert!(saved.expect("the association").contains("assoc-id"));
+        server.join().expect("the fake server");
+    }
+
+    #[test]
+    fn stops_waiting_for_a_dialog_when_nobody_asks_any_more() {
+        let (_server, client) = UnixStream::pair().expect("a socket pair");
+        client
+            .set_read_timeout(Some(Duration::from_millis(5)))
+            .expect("set the tick");
+        let ticks = std::cell::Cell::new(0);
+        let abandoned = || {
+            ticks.set(ticks.get() + 1);
+            ticks.get() == 3
+        };
+        let reply = read_message(&mut BufReader::new(client), &abandoned);
+        assert_eq!(reply, Err(Failure::Abandoned));
+        assert_eq!(ticks.get(), 3);
+    }
+
+    #[test]
+    fn finds_the_runtime_directory_without_the_environment() {
+        let _serial = serial();
+        let _env = EnvGuard::new(&[("XDG_RUNTIME_DIR", None), (SOCKET_VAR, None)]);
+        assert!(socket_candidates()[0].starts_with("/run/user"));
+    }
+
     #[test]
     fn ignores_entries_without_a_passphrase() {
         let _serial = serial();
-        let seen = lookup(
+        let seen = with_replies(
             "empty-entries",
             &[
                 ("associate", json!({"id": "assoc-id"})),
@@ -1003,8 +1042,8 @@ mod tests {
             ],
             || {
                 assert_eq!(
-                    try_get_passphrase(Unlock::Ask),
-                    Err("no matching entry".to_string())
+                    try_lookup(),
+                    Err(Failure::Missing("The entry has no password".to_string()))
                 );
             },
         );
@@ -1012,81 +1051,16 @@ mod tests {
     }
 
     #[test]
-    fn needs_a_key_grip_before_it_talks_to_keepassxc() {
-        let _serial = serial();
-        ready(None);
-        assert_eq!(
-            try_get_passphrase(Unlock::Ask),
-            Err("no keygrip".to_string())
-        );
-        *lock(&KEYGRIP) = Some("--clear".to_string());
-        assert_eq!(
-            try_get_passphrase(Unlock::Ask),
-            Err("no keygrip".to_string())
-        );
-    }
-
-    #[test]
     fn fails_the_association_when_keepassxc_sends_no_id() {
         let _serial = serial();
-        let seen = lookup("no-id", &[("associate", json!({"success": true}))], || {
-            let error = try_get_passphrase(Unlock::Ask).expect_err("a failed association");
-            assert!(error.starts_with("association failed:"), "{error}");
+        let seen = with_replies("no-id", &[("associate", json!({"success": true}))], || {
+            let error = try_lookup().expect_err("a failed association");
+            assert!(
+                error.to_string().starts_with("association failed:"),
+                "{error}"
+            );
         });
         assert_eq!(seen.actions.len(), 1);
-    }
-
-    #[test]
-    fn waits_for_a_locked_database_and_then_gives_up() {
-        let _serial = serial();
-        let seen = lookup(
-            "locked",
-            &[(
-                "associate",
-                json!({"success": false, "errorCode": "1", "error": "Database not opened"}),
-            )],
-            || {
-                let error = get_passphrase().expect_err("a locked database");
-                assert!(error.ends_with("(gave up waiting)"), "{error}");
-            },
-        );
-        assert_eq!(seen.actions, ["associate"]);
-    }
-
-    #[test]
-    fn waits_for_a_missing_entry_and_then_gives_up() {
-        let _serial = serial();
-        let _launch = EnvGuard::new(&[(LAUNCH_VAR, Some("/bin/true"))]);
-        let seen = lookup(
-            "missing",
-            &[
-                ("associate", json!({"id": "assoc-id"})),
-                (
-                    "get-logins",
-                    json!({"success": false, "errorCode": "15", "error": "No logins found"}),
-                ),
-            ],
-            || {
-                let error = get_passphrase().expect_err("a missing entry");
-                assert!(error.contains("no logins"), "{error}");
-                assert!(error.ends_with("(gave up waiting)"), "{error}");
-            },
-        );
-        assert_eq!(seen.bodies[1]["keys"][0]["key"], SECRET);
-    }
-
-    #[test]
-    fn returns_the_connection_error_when_no_launcher_works() {
-        let _serial = serial();
-        ready(Some(GRIP));
-        let _env = EnvGuard::new(&[
-            (SOCKET_VAR, Some("/nonexistent/keepassxc.sock")),
-            (WAIT_VAR, Some("0")),
-            (LAUNCH_VAR, Some("/nonexistent/keepassxc")),
-        ]);
-        let error = get_passphrase().expect_err("an unreachable socket");
-        assert!(is_connection_error(&error), "{error}");
-        assert!(!error.contains("gave up"), "{error}");
     }
 
     #[test]
@@ -1106,8 +1080,10 @@ mod tests {
             ("HOME", Some(dir.path().to_str().expect("utf-8"))),
         ]);
         let error = socket_path().expect_err("no socket");
-        assert!(error.starts_with("cannot find KeePassXC socket (tried: "));
-        assert!(is_connection_error(&error));
+        assert!(error
+            .to_string()
+            .starts_with("cannot find KeePassXC socket (tried: "));
+        assert!(matches!(error, Failure::Unreachable(_)));
     }
 
     #[test]
@@ -1117,8 +1093,11 @@ mod tests {
             "no-host-key",
             |socket| handshake_server(socket, "{\"action\":\"change-public-keys\"}"),
             || {
-                let error = try_get_passphrase(Unlock::Ask).expect_err("a broken key exchange");
-                assert!(error.starts_with("key exchange failed:"), "{error}");
+                let error = try_lookup().expect_err("a broken key exchange");
+                assert!(
+                    error.to_string().starts_with("key exchange failed:"),
+                    "{error}"
+                );
             },
         );
     }
@@ -1131,8 +1110,8 @@ mod tests {
             "short-key",
             |socket| handshake_server(socket, &json!({ "publicKey": short }).to_string()),
             || {
-                let error = try_get_passphrase(Unlock::Ask).expect_err("a short host key");
-                assert_eq!(error, "invalid host key length");
+                let error = try_lookup().expect_err("a short host key");
+                assert_eq!(error.to_string(), "invalid host key length");
             },
         );
     }
@@ -1144,8 +1123,11 @@ mod tests {
             "bad-key",
             |socket| handshake_server(socket, "{\"publicKey\":\"!!!\"}"),
             || {
-                let error = try_get_passphrase(Unlock::Ask).expect_err("an undecodable host key");
-                assert!(error.starts_with("invalid host key:"), "{error}");
+                let error = try_lookup().expect_err("an undecodable host key");
+                assert!(
+                    error.to_string().starts_with("invalid host key:"),
+                    "{error}"
+                );
             },
         );
     }
@@ -1157,8 +1139,8 @@ mod tests {
             "short-nonce",
             json!({ "message": "AAAA", "nonce": "AAAA" }),
             || {
-                let error = try_get_passphrase(Unlock::Ask).expect_err("a short nonce");
-                assert_eq!(error, "invalid nonce length");
+                let error = try_lookup().expect_err("a short nonce");
+                assert_eq!(error.to_string(), "invalid nonce length");
             },
         );
     }
@@ -1171,8 +1153,8 @@ mod tests {
             "bad-ciphertext",
             json!({ "message": "AAAA", "nonce": nonce }),
             || {
-                let error = try_get_passphrase(Unlock::Ask).expect_err("undecryptable reply");
-                assert_eq!(error, "decryption failed");
+                let error = try_lookup().expect_err("undecryptable reply");
+                assert_eq!(error.to_string(), "decryption failed");
             },
         );
     }
@@ -1182,8 +1164,8 @@ mod tests {
         let _serial = serial();
         let reply = json!({ "success": "false", "errorCode": "1" });
         raw_client("plain-reply", reply, || {
-            let error = try_get_passphrase(Unlock::Ask).expect_err("a plain error reply");
-            assert!(error.contains("\"errorCode\":\"1\""), "{error}");
+            let error = try_lookup().expect_err("a plain error reply");
+            assert_eq!(error, Failure::Locked);
         });
     }
 
@@ -1290,7 +1272,7 @@ mod tests {
                 ],
             ]
         );
-        assert!(launch_keepassxc());
+        assert!(launch());
     }
 
     #[test]
@@ -1304,7 +1286,7 @@ mod tests {
             ("PATH", Some(dir.path().to_str().expect("utf-8"))),
         ]);
         assert!(launch_candidates().is_empty());
-        assert!(!launch_keepassxc());
+        assert!(!launch());
 
         let _empty_path = EnvGuard::new(&[("PATH", Some(empty.path().to_str().expect("utf-8")))]);
         assert!(!program_exists("keepassxc"));

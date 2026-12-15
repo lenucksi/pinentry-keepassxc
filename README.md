@@ -2,10 +2,21 @@
 
 A pinentry program that reads the GPG passphrase from a KeePassXC database.
 
-It wraps the system `pinentry` and only intercepts `SETKEYINFO` and `GETPIN`:
-if an entry with the URL `gpg://<keygrip>` exists, its password goes back to
-`gpg-agent`; otherwise the request is forwarded to the real pinentry, so a
-locked database or a missing entry still prompts normally.
+Every use of a key becomes a request in KeePassXC, like a password request from
+the browser: allow it once, deny it, or remember the decision. The program that
+asked stays blocked until then.
+
+| KeePassXC | What happens |
+|---|---|
+| open, access remembered | the passphrase is returned, nothing is shown |
+| open, not remembered | KeePassXC asks; a notification names the requester |
+| locked or not running | a notification with **Unlock KeePassXC** and **Reject** |
+| another access dialog still open | a notification that says so, with **Reject** |
+| no usable entry | a notification with the URL to add, **Type passphrase** and **Reject** |
+
+A denial cancels the request. The system `pinentry` only handles what has no key
+in KeePassXC: smartcard PINs, new passphrases, **Type passphrase**, and a stored
+passphrase that turned out to be wrong.
 
 ## Build
 
@@ -23,27 +34,42 @@ cargo build --release
    gpgconf --reload gpg-agent
    ```
 
-3. Start KeePassXC, unlock the database and trigger a signing request.
-   KeePassXC asks for a connection name. The association is written to
-   `~/.config/pinentry-keepassxcrc` (mode 0600) when the pinentry exits cleanly.
-4. Add one entry per key: the URL is `gpg://<keygrip>`, the password is the GPG
-   passphrase. `gpg --list-secret-keys --with-keygrip` prints the keygrips
+3. Let the agent ask every time instead of caching, in `~/.gnupg/gpg-agent.conf`:
+
+   ```
+   default-cache-ttl 0
+   max-cache-ttl 0
+   ```
+
+4. Add one entry per key: the URL is `gpg://<keygrip>.key`, the password is the
+   GPG passphrase. `gpg --list-secret-keys --with-keygrip` prints the keygrips
    (signing uses the primary key, decryption the encryption subkey).
+5. Try it with `scripts/try.sh <keygrip>`. KeePassXC first asks for a connection
+   name. The association is written to `~/.config/pinentry-keepassxcrc`
+   (mode 0600).
+
+## Who asks
+
+gpg-agent names the client process and the wrapper reads its parents from
+`/proc`. The program next to gpg and the outermost one become part of the URL,
+so KeePassXC shows `gpg://git.claude.<keygrip>.key` and remembers the decision
+for that pair only. Shells, terminals and container tools are left out;
+`terminal` means that nothing else was found.
+
+A program can choose its own name. The label helps to tell requests apart, it
+does not protect the key from a program that lies.
 
 ## Security
 
 * No passphrase is logged or written to disk.
 * The association file is created with mode 0600.
-* A locked database, a missing entry or a stopped KeePassXC falls back to the
-  normal pinentry dialog. The agent's own cache TTLs still apply, so shorten
-  `default-cache-ttl`/`max-cache-ttl` if the database lock should gate more.
-* A stopped KeePassXC or a locked database is not an error: the wrapper starts
-  KeePassXC and holds the request until the database is unlocked, so you have
-  time to type the master password. `PINENTRY_KEEPASSXC_WAIT_SECS` caps the wait
-  (default 120, `0` gives up immediately).
-* A missing entry is reported as a desktop notification that names the exact
-  URL to add (`gpg://<keygrip>`); the request waits while you create it.
-  Notifications use `org.freedesktop.Notifications`, so they appear natively.
+* Process names are read, command lines are not: they can contain secrets.
+* The dialog never reads the passphrase from the OS keyring; gpg-agent's
+  `allow-external-password-cache` is not passed on.
+* There is no time limit. A request ends when it is answered or when the
+  requesting program exits. `PINENTRY_KEEPASSXC_WAIT_SECS` sets a limit.
+* Without a notification service KeePassXC raises its own unlock window, and a
+  missing entry goes straight to the dialog.
 * Packaging is discovered, not assumed: the launcher tries `keepassxc` (native),
   `flatpak run org.keepassxc.KeePassXC`, then `snap run keepassxc`, and the
   socket is looked up in the 2.7.2 app directory, the legacy names and the snap
@@ -68,7 +94,7 @@ written back into the database through the browser action `set-login`, into the
 group named by `push_group`. It only fires for a request without a keygrip,
 where there is no entry the wrapper could have read instead. Such an entry is
 created with the URL `gpg://` and the username `gpg`; give it the
-`gpg://<keygrip>` URL in KeePassXC afterwards so the next request finds it.
+`gpg://<keygrip>.key` URL in KeePassXC afterwards so the next request finds it.
 
 ## Notes
 

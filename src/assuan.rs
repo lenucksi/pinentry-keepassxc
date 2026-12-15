@@ -2,8 +2,9 @@ use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Mutex;
 
-use crate::keepassxc::get_passphrase;
-use crate::state::{lock, KEYGRIP};
+use crate::approval::{get_passphrase, Answer};
+use crate::requester::parse_owner;
+use crate::state::{lock, DESCRIPTION, KEYGRIP, OWNER};
 
 struct ChildPinentry {
     child: Child,
@@ -12,6 +13,11 @@ struct ChildPinentry {
 }
 
 static CHILD: Mutex<Option<ChildPinentry>> = Mutex::new(None);
+/// A passphrase from KeePassXC went out, and whether the agent then complained.
+static SENT: Mutex<bool> = Mutex::new(false);
+static REFUSED: Mutex<bool> = Mutex::new(false);
+
+const CANCELLED: &str = "ERR 83886179 cancelled\n";
 
 /// Assuan data lines percent-escape `%`, CR and LF.
 pub fn escape_data(value: &str) -> String {
@@ -141,6 +147,32 @@ pub fn init(output: &mut impl Write) {
     }
 }
 
+fn getpin(command: &str) -> String {
+    let answer = if *lock(&REFUSED) {
+        Answer::Dialog("the passphrase in KeePassXC is wrong".to_string())
+    } else {
+        get_passphrase()
+    };
+    let reason = match answer {
+        Answer::Passphrase(passphrase) => {
+            *lock(&SENT) = true;
+            return format!("D {}\nOK\n", escape_data(&passphrase));
+        }
+        Answer::Rejected(reason) => {
+            eprintln!("pinentry-keepassxc: {reason}");
+            return CANCELLED.to_string();
+        }
+        Answer::Dialog(reason) => reason,
+    };
+    eprintln!("pinentry-keepassxc: {reason}");
+    let reply =
+        with_child(|child| forward(child, command)).unwrap_or_else(|| CANCELLED.to_string());
+    if let Some(passphrase) = dialog_passphrase(&reply) {
+        crate::keepassxc::store_typed(&passphrase);
+    }
+    reply
+}
+
 /// Handles one agent command and returns false when the session is over.
 pub fn handle(command: &str, output: &mut impl Write) -> bool {
     let name = command.split_whitespace().next().unwrap_or_default();
@@ -162,21 +194,38 @@ pub fn handle(command: &str, output: &mut impl Write) -> bool {
                 .split_once('/')
                 .filter(|(mode, _)| *mode == "n" || *mode == "s")
                 .map(|(_, grip)| grip);
+            (*lock(&SENT), *lock(&REFUSED)) = (false, false);
             *lock(&KEYGRIP) = keygrip.filter(|grip| !grip.is_empty()).map(str::to_string);
             with_child(|child| forward(child, command)).unwrap_or_else(|| "OK\n".to_string())
         }
-        "GETPIN" => match get_passphrase() {
-            Ok(passphrase) => format!("D {}\nOK\n", escape_data(&passphrase)),
-            Err(error) => {
-                eprintln!("pinentry-keepassxc: {error}");
-                let reply = with_child(|child| forward(child, command))
-                    .unwrap_or_else(|| "ERR 83886179 cancelled\n".to_string());
-                if let Some(passphrase) = dialog_passphrase(&reply) {
-                    crate::keepassxc::store_typed(&passphrase);
-                }
-                reply
+        "OPTION" => {
+            let option = command.split_once(' ').map_or("", |(_, rest)| rest.trim());
+            if let Some(pid) = parse_owner(option) {
+                *lock(&OWNER) = Some(pid);
             }
-        },
+            if option == "allow-external-password-cache" {
+                // The dialog would answer out of the OS keyring without asking.
+                "OK\n".to_string()
+            } else {
+                with_child(|child| forward(child, command)).unwrap_or_else(|| "OK\n".to_string())
+            }
+        }
+        "SETDESC" => {
+            let text = command
+                .split_once(' ')
+                .map_or("", |(_, rest)| rest.trim_end());
+            *lock(&DESCRIPTION) = Some(unescape_data(text));
+            with_child(|child| forward(child, command)).unwrap_or_else(|| "OK\n".to_string())
+        }
+        "SETERROR" => {
+            // The agent tried the passphrase and it was wrong. The entry will
+            // not change by itself, so the dialog takes over.
+            if *lock(&SENT) {
+                *lock(&REFUSED) = true;
+            }
+            with_child(|child| forward(child, command)).unwrap_or_else(|| "OK\n".to_string())
+        }
+        "GETPIN" => getpin(command),
         _ => with_child(|child| forward(child, command)).unwrap_or_else(|| "OK\n".to_string()),
     };
     write(output, &reply);
@@ -187,9 +236,12 @@ pub fn handle(command: &str, output: &mut impl Write) -> bool {
 mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
-    use super::{dialog_passphrase, escape_data, handle, init, read_reply, unescape_data, CHILD};
+    use super::{
+        dialog_passphrase, escape_data, getpin, handle, init, read_reply, unescape_data, CANCELLED,
+        CHILD, REFUSED, SENT,
+    };
     use crate::harness::{serial, EnvGuard, TempDir};
-    use crate::state::{lock, KEYGRIP};
+    use crate::state::{lock, DESCRIPTION, KEYGRIP, OWNER};
 
     const PROGRAM: &str = "PINENTRY_KEEPASSXC_PINENTRY";
 
@@ -275,6 +327,50 @@ done
             assert_eq!(lock(&KEYGRIP).as_deref(), expected, "for {command}");
         }
         assert_eq!(String::from_utf8_lossy(&output), "OK\n".repeat(5));
+    }
+
+    #[test]
+    fn remembers_who_asks_and_for_which_key() {
+        let _serial = serial();
+        reset_child();
+        let mut output = Vec::new();
+        assert!(handle("OPTION owner=4711/1000 host\n", &mut output));
+        assert!(handle("OPTION ttyname=/dev/pts/1\n", &mut output));
+        assert!(handle("SETDESC Enter%0A\"John\"\n", &mut output));
+        assert_eq!(*lock(&OWNER), Some(4711));
+        assert_eq!(lock(&DESCRIPTION).as_deref(), Some("Enter\n\"John\""));
+        *lock(&OWNER) = None;
+    }
+
+    #[test]
+    fn keeps_the_os_keyring_out_of_the_dialog() {
+        let _serial = serial();
+        let body =
+            "printf 'OK ready\\n'\nwhile read -r line; do printf 'ERR 1 forwarded\\n'; done\n";
+        session("assuan-keyring", body, |output| {
+            assert!(handle("OPTION allow-external-password-cache\n", output));
+            assert!(String::from_utf8_lossy(output).ends_with("ready\nOK\n"));
+            assert!(handle("OPTION grab\n", output));
+            assert!(String::from_utf8_lossy(output).ends_with("ERR 1 forwarded\n"));
+        });
+    }
+
+    #[test]
+    fn a_wrong_passphrase_is_not_sent_twice() {
+        let _serial = serial();
+        reset_child();
+        let mut output = Vec::new();
+        for (sent, refused) in [(false, false), (true, true)] {
+            assert!(handle("SETKEYINFO --clear\n", &mut output));
+            *lock(&SENT) = sent;
+            assert!(handle("SETERROR Bad passphrase\n", &mut output));
+            assert_eq!(*lock(&REFUSED), refused);
+        }
+        *lock(&KEYGRIP) = Some("ABC".to_string());
+        // Without a child the dialog cannot open; a lookup would have blocked.
+        assert_eq!(getpin("GETPIN\n"), CANCELLED);
+        assert!(handle("SETKEYINFO --clear\n", &mut output));
+        assert!(!*lock(&REFUSED), "a new key starts over");
     }
 
     #[test]

@@ -2,14 +2,18 @@
 
 gpg-agent talks to a pinentry over stdin/stdout using the Assuan protocol.
 `pinentry-keepassxc` sits in the middle: it starts the real `pinentry` as a
-child and forwards everything, except for three commands:
+child and forwards everything, except for these commands:
 
-- `SETKEYINFO <keygrip>` — remembered; the keygrip identifies the entry.
+- `OPTION owner=<pid>/<uid> <host>` — remembered; names the requesting process.
+- `OPTION allow-external-password-cache` — answered with `OK`, not forwarded.
+- `SETDESC` — remembered for the notification, then forwarded.
+- `SETKEYINFO n/<keygrip>` — remembered; the keygrip identifies the entry.
   `SETKEYINFO --clear` clears it.
-- `GETPIN` — the passphrase is looked up in KeePassXC under `gpg://<keygrip>`.
-  On success the answer is `D <escaped passphrase>` followed by `OK`. On any
-  error the command is forwarded to the child pinentry, which shows the normal
-  dialog.
+- `SETERROR` after a passphrase from KeePassXC — the next `GETPIN` goes to the
+  child, because the entry holds a wrong passphrase.
+- `GETPIN` — `src/approval.rs` runs the request. A passphrase is answered with
+  `D <escaped passphrase>` and `OK`, a denial with `ERR 83886179 cancelled`.
+  Only when KeePassXC cannot help is the command forwarded to the child.
 - `BYE` — forwarded, then the child is waited for and the process exits.
 
 Data lines are percent-escaped (`%`, CR, LF) as the Assuan protocol requires.

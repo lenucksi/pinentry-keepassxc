@@ -2,9 +2,12 @@
 
 use std::io::{BufRead, Write};
 
+pub mod approval;
 pub mod assuan;
 pub mod config;
 pub mod keepassxc;
+pub mod prompt;
+pub mod requester;
 pub mod state;
 
 /// The session the pinentry wrapper runs: one agent command per line until BYE

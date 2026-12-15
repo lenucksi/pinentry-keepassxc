@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Test data only. tests/e2e-keepassxc.sh imports this into a throwaway database.
      KPXC_BROWSER_e2e is a stored browser association, so KeePassXC shows no
-     dialog; its value is the idKey the test writes into pinentry-keepassxcrc. -->
+     association dialog; its value is the idKey the test writes into pinentry-keepassxcrc.
+     The entry remembers access for the program "claude" and for nobody else. -->
 <KeePassFile>
   <Meta>
     <Generator>KeePassXC</Generator>
@@ -38,12 +39,18 @@
           </String>
           <String>
             <Key>URL</Key>
-            <Value>gpg://0123456789ABCDEF0123456789ABCDEF01234567</Value>
+            <Value>gpg://0123456789ABCDEF0123456789ABCDEF01234567.key</Value>
           </String>
           <String>
             <Key>UserName</Key>
             <Value>gpg</Value>
           </String>
+          <CustomData>
+            <Item>
+              <Key>KeePassXC-Browser Settings</Key>
+              <Value>{&quot;Allow&quot;:[&quot;claude.0123456789abcdef0123456789abcdef01234567.key&quot;],&quot;Deny&quot;:[],&quot;Realm&quot;:&quot;&quot;}</Value>
+            </Item>
+          </CustomData>
         </Entry>
       </Group>
     </Group>

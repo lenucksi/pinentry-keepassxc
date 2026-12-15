@@ -1,0 +1,61 @@
+"""A notification service that writes every card to a log and clicks a button.
+
+notifications.py <log> <click>: <click> is a file naming the action to invoke on
+the next card that offers it; without the file nobody clicks.
+"""
+
+import pathlib
+import sys
+
+from gi.repository import Gio, GLib
+
+LOG, CLICK = map(pathlib.Path, sys.argv[1:3])
+NAME = "org.freedesktop.Notifications"
+PATH = "/org/freedesktop/Notifications"
+XML = """<node><interface name="org.freedesktop.Notifications">
+<method name="Notify"><arg type="s" direction="in"/><arg type="u" direction="in"/>
+<arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/>
+<arg type="as" direction="in"/><arg type="a{sv}" direction="in"/><arg type="i" direction="in"/>
+<arg type="u" direction="out"/></method>
+<method name="CloseNotification"><arg type="u" direction="in"/></method>
+</interface></node>"""
+cards = 0
+
+
+def log(text):
+    with LOG.open("a") as file:
+        file.write(text.replace("\n", " | ") + "\n")
+
+
+def click(connection, card, actions):
+    if not CLICK.exists() or CLICK.read_text().strip() not in actions[::2]:
+        return False
+    action = CLICK.read_text().strip()
+    CLICK.unlink()
+    log(f"click {card} {action}")
+    signal = GLib.Variant("(us)", (card, action))
+    connection.emit_signal(None, PATH, NAME, "ActionInvoked", signal)
+    return False
+
+
+def call(connection, _sender, _path, _interface, method, arguments, invocation):
+    global cards
+    if method == "Notify":
+        _app, replaces, _icon, summary, body, actions, _hints, _timeout = arguments
+        if not replaces:
+            cards += 1
+            log(f"card {cards} {summary} | {body} {actions[::2]}")
+            GLib.timeout_add(300, click, connection, cards, actions)
+        invocation.return_value(GLib.Variant("(u)", (replaces or cards,)))
+    else:
+        log(f"close {arguments[0]}")
+        invocation.return_value(None)
+
+
+def acquired(connection, _name):
+    interface = Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0]
+    connection.register_object(PATH, interface, call, None, None)
+
+
+Gio.bus_own_name(Gio.BusType.SESSION, NAME, 0, acquired, lambda *_: log("ready"), None)
+GLib.MainLoop().run()

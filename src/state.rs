@@ -5,6 +5,10 @@ use crypto_box::aead::{AeadCore, OsRng};
 use crypto_box::SalsaBox;
 
 pub static KEYGRIP: Mutex<Option<String>> = Mutex::new(None);
+/// The client process of gpg-agent, from `OPTION owner`.
+pub static OWNER: Mutex<Option<u32>> = Mutex::new(None);
+/// What the dialog would say about the key, from `SETDESC`.
+pub static DESCRIPTION: Mutex<Option<String>> = Mutex::new(None);
 pub static ID: Mutex<Option<String>> = Mutex::new(None);
 pub static ID_KEY: Mutex<Option<String>> = Mutex::new(None);
 pub static STORE_TYPED: Mutex<bool> = Mutex::new(false);
