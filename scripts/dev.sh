@@ -5,6 +5,10 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/pinentry-keepassxc
 mkdir -p "$cache/target" "$HOME/.cargo/registry" "$HOME/.cargo/git"
 
+# Hooks run side by side and share the downloads, so they need cargo's locks for them too.
+locks=("$HOME/.cargo/.package-cache" "$HOME/.cargo/.package-cache-mutate")
+touch "${locks[@]}"
+
 # The files of a linked worktree point to the repository it belongs to.
 mounts=()
 common=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)
@@ -16,5 +20,7 @@ exec podman run --rm --pull=never --userns=keep-id:uid=1000,gid=1000 \
   -v "$repo:/work:z" -w /work -v "$cache/target:/target:z" \
   -v "$HOME/.cargo/registry:/home/dev/.cargo/registry:z" \
   -v "$HOME/.cargo/git:/home/dev/.cargo/git:z" \
+  -v "${locks[0]}:/home/dev/.cargo/.package-cache:z" \
+  -v "${locks[1]}:/home/dev/.cargo/.package-cache-mutate:z" \
   "${mounts[@]}" -e CARGO_TARGET_DIR=/target \
   pinentry-keepassxc-dev:2 "$@"
