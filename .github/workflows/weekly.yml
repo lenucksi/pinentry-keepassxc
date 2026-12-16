@@ -1,0 +1,55 @@
+name: Weekly
+
+# What a pull request must not fail on: dependencies that are behind, and tools or
+# a KeePassXC that changed. Opens an issue, or comments on the open one.
+on:
+  schedule:
+    - cron: "43 5 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: weekly
+  cancel-in-progress: false
+
+jobs:
+  gates:
+    name: Gates with current tools
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: bash scripts/check-vendor.sh
+      - uses: ./.github/actions/images
+        if: always()
+        with:
+          cache: "false"
+      - if: always()
+        run: prek run --all-files --stage pre-push
+
+  report:
+    name: Report
+    needs: [gates]
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write # opens the issue or comments on it
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TITLE: The weekly check fails
+      RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - run: |
+          open=$(gh issue list --state open --search "in:title \"$TITLE\"" --json number --jq '.[0].number // empty')
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body "Still failing: $RUN"
+          else
+            gh issue create --title "$TITLE" --body "The log says which gate: $RUN"
+          fi

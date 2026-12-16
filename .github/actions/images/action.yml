@@ -1,0 +1,30 @@
+name: Gate images
+description: Provides the images that the gates run in. They are built again each week, so the tools in them stay current.
+inputs:
+  cache:
+    description: Whether an image from this week may be used
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - id: week
+      shell: bash
+      run: echo "week=$(date +%G-%V)" >> "$GITHUB_OUTPUT"
+    - id: cache
+      if: inputs.cache == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/images.tar.zst
+        key: images-${{ steps.week.outputs.week }}-${{ hashFiles('containers/dev.Containerfile', 'containers/e2e.Containerfile') }}
+    - if: steps.cache.outputs.cache-hit == 'true'
+      shell: bash
+      run: zstd -dc ~/images.tar.zst | podman load
+    - if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        podman build -t pinentry-keepassxc-dev:2 -f containers/dev.Containerfile .
+        podman build -t pinentry-keepassxc-e2e:1 -f containers/e2e.Containerfile .
+        podman save --multi-image-archive pinentry-keepassxc-dev:2 pinentry-keepassxc-e2e:1 |
+          zstd -T0 -q -o ~/images.tar.zst
+    - shell: bash
+      run: pipx install 'prek>=0.5.11'
