@@ -492,7 +492,7 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pinentry-keepassxc"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "base64",
  "crypto_box",
