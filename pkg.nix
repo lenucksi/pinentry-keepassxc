@@ -7,11 +7,11 @@ let
   };
   keepass-pinentry-unwrapped =rustPlatform.buildRustPackage {
   pname = "pinentry-keepassxc";
-  version = "0.4.0";
+  version = (lib.importTOML ./Cargo.toml).package.version;
 
   src = ./.;
 
-  cargoHash = "sha256-dsQGzNfo4YukGhPAXaMfF+UZnAUTWoVJSUwTXMspu7M=";
+  cargoLock.lockFile = ./Cargo.lock;
 
   meta = with lib; {
     description = "A pinentry program that reads from your keepass database";

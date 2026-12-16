@@ -1,0 +1,14 @@
+$ prek run ruff-format --all-files
+ruff format --check......................................................Failed
+- hook id: ruff-format
+- exit code: 1
+
+  unformatted: File would be reformatted
+   --> scripts/demo/planted.py:1:6
+    |
+    - x = {  'a':1 }
+  1 + x = {"a": 1}
+    |
+
+  1 file would be reformatted, 3 files already formatted
+EXIT=1

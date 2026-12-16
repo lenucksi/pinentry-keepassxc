@@ -117,7 +117,7 @@ getpin "$grip" >/dev/null &
 request=$!
 interrupt_after 'unlock KeePassXC'
 wait "$request" || true
-tail -n 1 "$dir/cards.log" | grep -q '^close' || fail "interrupted: the card stayed on the screen"
+grep -q '^close' <<<"$(tail -n 1 "$dir/cards.log")" || fail "interrupted: the card stayed on the screen"
 
 kill "$locked"
 wait "$locked" 2>/dev/null || true
@@ -182,9 +182,9 @@ kill "$owner"
 wait "$owner" 2>/dev/null || true
 wait "$request" || fail "other: did not notice that the program is gone"
 grep -qx "$cancelled" "$dir/other.out" || fail "other: not cancelled"
-tail -n 1 "$dir/cards.log" | grep -q '^card .*request ended.*Deny All.*other (pid.* \[\]$' ||
+grep -q '^card .*request ended.*Deny All.*other (pid.* \[\]$' <<<"$(tail -n 1 "$dir/cards.log")" ||
   fail "other: nothing explains the access request that stays open"
-tail -n 2 "$dir/cards.log" | head -n 1 | grep -q '^close' || fail "other: the hint stayed on the screen"
+grep -q '^close' <<<"$(tail -n 2 "$dir/cards.log" | head -n 1)" || fail "other: the hint stayed on the screen"
 
 # That dialog is still open and KeePassXC allows only one: say so, do not hang.
 program third

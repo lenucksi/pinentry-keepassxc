@@ -17,3 +17,14 @@
 {"gate":"e2e","observedExit":1,"violation":"ran the KeePassXC journey with a wrapper from before Create entry, which cannot create an entry","evidence":".gates/evidence/e2e-create-red.txt","recordedAt":"2026-12-15T11:16:40.000Z"}
 {"gate":"e2e","observedExit":1,"violation":"interrupted a wrapper without signal handling the way gpg-agent does: its notification and its dialog stayed on the screen","evidence":".gates/evidence/e2e-interrupt-red.txt","recordedAt":"2026-12-15T12:22:33.000Z"}
 {"gate":"e2e","observedExit":1,"violation":"ran the KeePassXC journey with a wrapper from before the closing notice, which leaves an access request open without a word","evidence":".gates/evidence/e2e-left-open-red.txt","recordedAt":"2026-12-15T13:02:35.000Z"}
+{"gate":"lint","observedExit":1,"violation":"an unquoted variable in rm -rf in a new script","evidence":".gates/evidence/shellcheck-red.txt","recordedAt":"2026-12-16T10:04:28.000Z"}
+{"gate":"format","observedExit":1,"violation":"a script indented by eight spaces","evidence":".gates/evidence/shfmt-red.txt","recordedAt":"2026-12-16T10:04:33.000Z"}
+{"gate":"lint","observedExit":1,"violation":"an unused import in a Python script","evidence":".gates/evidence/ruff-check-red.txt","recordedAt":"2026-12-16T10:04:39.000Z"}
+{"gate":"format","observedExit":1,"violation":"a Python line that ruff would format differently","evidence":".gates/evidence/ruff-format-red.txt","recordedAt":"2026-12-16T10:04:44.000Z"}
+{"gate":"lint","observedExit":1,"violation":"a Containerfile with an untagged base image and RUN cd","evidence":".gates/evidence/hadolint-red.txt","recordedAt":"2026-12-16T10:04:49.000Z"}
+{"gate":"lint","observedExit":1,"violation":"ci.yml needs a job that does not exist","evidence":".gates/evidence/actionlint-red.txt","recordedAt":"2026-12-16T10:04:54.000Z"}
+{"gate":"security","observedExit":1,"violation":"permissions: write-all in ci.yml. The default persona let it pass, so the hook runs with --persona=pedantic","evidence":".gates/evidence/zizmor-red.txt","recordedAt":"2026-12-16T10:07:00.000Z"}
+{"gate":"secrets-scan","observedExit":1,"violation":"a generated private key in the tree","evidence":".gates/evidence/trufflehog-red.txt","recordedAt":"2026-12-16T10:07:03.000Z"}
+{"gate":"secrets-scan","observedExit":1,"violation":"a generated private key, added in one commit and removed in the next","evidence":".gates/evidence/gitleaks-history-red.txt","recordedAt":"2026-12-16T10:05:31.000Z"}
+{"gate":"secrets-scan","observedExit":1,"violation":"a generated private key, added in one commit and removed in the next","evidence":".gates/evidence/trufflehog-history-red.txt","recordedAt":"2026-12-16T10:07:11.000Z"}
+{"gate":"test","observedExit":1,"violation":"release-version.sh skips a patch version","evidence":".gates/evidence/release-red.txt","recordedAt":"2026-12-16T10:05:06.000Z"}

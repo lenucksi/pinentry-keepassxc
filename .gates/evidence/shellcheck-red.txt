@@ -1,0 +1,15 @@
+$ prek run shellcheck --all-files
+shellcheck...............................................................Failed
+- hook id: shellcheck
+- exit code: 1
+
+  In scripts/planted.sh line 3:
+  rm -rf $1/cache
+         ^-- SC2086 (info): Double quote to prevent globbing and word splitting.
+
+  Did you mean:
+  rm -rf "$1"/cache
+
+  For more information:
+    https://www.shellcheck.net/wiki/SC2086 -- Double quote to prevent globbing ...
+EXIT=1

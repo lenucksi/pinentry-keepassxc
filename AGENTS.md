@@ -20,12 +20,32 @@ Gate table for this repository. `prek run --all-files` is the entry point
 | e2e | `bash scripts/dev.sh bash -c 'cargo build --release && bash tests/e2e.sh "${CARGO_TARGET_DIR:-target}/release/pinentry-keepassxc"'` |
 | e2e (KeePassXC) | `bash scripts/e2e-keepassxc.sh` |
 
-The second e2e row runs the wrapper against a real KeePassXC in
-`containers/e2e.Containerfile`. Build that image once:
-`podman build -t pinentry-keepassxc-e2e:1 -f containers/e2e.Containerfile .`
-Its database is imported from `tests/fixtures/database.xml` on every run. Change
-the protocol client only with this test green: the fake server in the unit tests
-shares the client's assumptions.
+`prek.toml` has more hooks than this table: linters for shell, Python, Docker and
+workflows, the secret scan of every commit (push only), the release decision. Set
+a checkout up with `scripts/setup-dev.sh`.
 
 Control runs (plant a violation, observe the red) are recorded in
-`.gates/control-runs.jsonl`, with the captured output under `.gates/evidence/`.
+`.gates/control-runs.jsonl`, with the captured output under `.gates/evidence/`. A
+new hook gets one.
+
+## Which test proves what
+
+| Changed | Proof |
+|---|---|
+| `src/keepassxc.rs`, the flow in `src/approval.rs` | `scripts/e2e-keepassxc.sh`: the fake server in the unit tests shares the client's assumptions |
+| notifications (`src/prompt.rs`, card texts) | `scripts/record-demo.sh <dir>` on a real GNOME: it closes a card in the same moment as it reports the click, and lets only the connection that showed a card close it |
+| `scripts/release-version.sh` | `tests/release.sh` |
+
+## Decisions
+
+* **MIT**, unlike the maintainer's other projects (AGPL): the fork keeps the
+  license of the original.
+* The 27 commits up to `6de6a8f` belong to the original project and keep their
+  hashes.
+* Tool versions are floors (`>=`). Base images and actions are pinned by digest,
+  and Renovate moves them.
+* Security fixes are merged and released without a human. This departs from the
+  global rule on purpose; `docs/security.md` tells the users.
+* `vendor/notify-rust` is 4.19.0 plus one fix (hoodie/notify-rust#298). Cargo audit
+  and Renovate skip it, `scripts/check-vendor.sh` watches for a new release.
+* The test person is John.
