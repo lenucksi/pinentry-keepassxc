@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  gates:
+    name: Gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The secret scanners read every commit since the fork.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/images
+      # The same hooks as before a push. Without `freshness`: otherwise a new
+      # version of any crate stops every pull request. `weekly` reports those.
+      - run: prek run --all-files --stage pre-push --show-diff-on-failure
+        env:
+          SKIP: freshness
+      - name: A new version must be a free one
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          version() { sed -n '/^\[package\]/,/^\[/s/^version = "\(.*\)"$/\1/p'; }
+          new=$(version < Cargo.toml)
+          old=$(git show "$BASE:Cargo.toml" | version)
+          if [ "$new" != "$old" ] && [ -n "$(git tag --list "v$new")" ]; then
+            echo "::error file=Cargo.toml::$new is already released, take a higher version"
+            exit 1
+          fi
+
+  summary:
+    name: CI Summary
+    if: always()
+    needs: [gates]
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - env:
+          GATES: ${{ needs.gates.result }}
+        run: test "$GATES" = success
+
+  release:
+    name: Release
+    if: github.event_name == 'push'
+    needs: [summary]
+    permissions:
+      contents: write # the tag and the release
+      id-token: write # signs the attestation
+      attestations: write # stores it
+    uses: ./.github/workflows/release.yml

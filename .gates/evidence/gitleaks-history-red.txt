@@ -1,0 +1,16 @@
+$ prek run gitleaks-history --all-files --stage pre-push
+gitleaks, every commit since the fork....................................Failed
+- hook id: gitleaks-history
+- exit code: 1
+
+  ○
+      │╲
+      │ ○
+      ○ ░
+      ░    gitleaks
+
+  10:05AM INF Unknown SCM platform. Use --platform to include links in findings. host=
+  10:05AM INF 12 commits scanned.
+  10:05AM INF scanned ~620076 bytes (620.08 KB) in 659ms
+  10:05AM WRN leaks found: 1
+EXIT=1

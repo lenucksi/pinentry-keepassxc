@@ -1,0 +1,5 @@
+$ bash scripts/dev.sh cargo outdated --exit-code 1
+Name                Project  Compat  Latest  Kind   Platform
+----                -------  ------  ------  ----   --------
+memoffset->autocfg  1.5.1    1.5.2   1.5.2   Build  ---
+EXIT=1

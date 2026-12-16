@@ -1,0 +1,18 @@
+$ bash scripts/e2e-keepassxc.sh <wrapper built before the approval flow>
+   Compiling pinentry-keepassxc v0.4.0 (/work)
+    Finished `release` profile [optimized] target(s) in 6.04s
+FAIL: locked: the request did not finish
+==> /tmp/kpxc.uk355P/cards.log <==
+ready
+card 1 KeePassXC: passphrase needed | Unlock the database (keygrip 0123456789ABCDEF0123456789ABCDEF01234567) — waiting 120s. []
+
+==> /tmp/kpxc.uk355P/import.log <==
+Successfully imported database.
+
+==> /tmp/kpxc.uk355P/locked.log <==
+
+==> /tmp/kpxc.uk355P/notifications.log <==
+
+==> /tmp/kpxc.uk355P/wrapper.log <==
+pinentry-keepassxc: association not checked: {"action":"test-associate","error":"Database not opened","errorCode":"1"}; waiting for KeePassXC
+EXIT=1

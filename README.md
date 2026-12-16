@@ -1,33 +1,99 @@
 # pinentry-keepassxc
 
-A pinentry program that automatically gets gpg passphrase from [KeePassXC](https://github.com/keepassxreboot/keepassxc).
+Approve every GPG key use in KeePassXC, like a browser password request.
 
-## Setup
+![A signed git commit: the notification, the unlock dialog, the access request in KeePassXC, the signature](docs/images/sign.gif)
 
-1. enable logging (for example by uncommenting line 12 in main.rs)
-1. compile this program and add it as an pinentry program [GnuPG Manual / ArchWiki](https://wiki.archlinux.org/title/GnuPG#pinentry)
-1. invoke gpg such that a signing request is triggered
-1. your keepassxc should ask for a connection name => choose one (here I choose: connectionname)
-1. `sh cat ~/.cache/pinentry-keepassxc.log` and look for a message with entry
-   example output: ```json {"action":"get-logins","url":"gpg://THIS_IS_A_URL","keys":[{"id":"CONNECTION_NAME","key":"KEY_FIELD_IN_ENTRY_MESSAGE_ABOVE"}]} ```
-1. create a config file `nano ~/.config/pinentry-keepassxcrc`
-   content: ```json
-   {
-     "id": "CONNECTION_NAME"
-     "idKey": "KEY_FIELD_IN_ENTRY_MESSAGE_ABOVE"
-   }
+gpg-agent asks a *pinentry* program for the passphrase of a key. This one gets it
+from your KeePassXC database. The program that wants the key waits until you
+allow or deny the request, and you see which program that is.
+
+* **Allow once, remember, or deny**, per key and program.
+* **The requester is named**: `git → gpg` in a terminal looks different from
+  `claude → git → gpg`.
+* **A locked database is no error.** A notification offers to unlock it, and the
+  command goes on afterwards.
+
+**Status:** version 0.5, in daily use by its maintainer on Fedora with GNOME.
+Tested on every change against a real KeePassXC 2.8. No external security review
+yet. Linux on x86_64 only.
+
+## Install
+
+You need GnuPG 2, KeePassXC 2.7.2 or later, and a desktop with notifications.
+
+```sh
+curl -fLO https://github.com/Lenucksi/pinentry-keepassxc/releases/latest/download/pinentry-keepassxc-x86_64-linux
+curl -fLO https://github.com/Lenucksi/pinentry-keepassxc/releases/latest/download/SHA256SUMS
+sha256sum --check SHA256SUMS
+install -D -m 755 pinentry-keepassxc-x86_64-linux ~/.local/bin/pinentry-keepassxc
+```
+
+The binary is static, for x86_64. To build one yourself, see
+[CONTRIBUTING.md](CONTRIBUTING.md#build).
+
+## Quick start
+
+1. In KeePassXC, open *Settings → Browser Integration* and switch on
+   *Enable browser integration*.
+2. Tell gpg-agent to use the program and to ask every time:
+
+   ```sh
+   cat >> ~/.gnupg/gpg-agent.conf <<END
+   pinentry-program $HOME/.local/bin/pinentry-keepassxc
+   default-cache-ttl 0
+   max-cache-ttl 0
+   END
+   gpgconf --kill gpg-agent
    ```
-1. add for the entry in your database add this as an url:  gpg://THIS_IS_A_URL
-1. **DISABLE LOGGING AGAIN** - otherwise password will be logged in clear text to the above mentioned file
 
-## Usage
+   The file may contain only one `pinentry-program` line.
+3. Use a key:
 
+   ```sh
+   echo test | gpg --clearsign
+   ```
 
-## How it works
+4. KeePassXC shows a *New key association request*. Enter any name and click
+   **Save and allow access**.
+5. A notification says that there is no entry for the key. Click
+   **Create entry**, put the passphrase of the key into the new entry, save it,
+   and click **Continue**.
+6. KeePassXC asks for access. Click **Allow Selected**.
 
-See: [docs](https://github.com/MrChenWithCapsule/pinentry-keepassxc/tree/main/docs)
+[docs/setup.md](docs/setup.md) has the same steps with pictures, and the way back.
 
-## Other integration utilities for KeePassXC
+## Documentation
 
-- [git-credential-keepassxc](https://github.com/Frederick888/git-credential-keepassxc): Git credential helper
-- [keepassxc-browser](https://github.com/keepassxreboot/keepassxc-browser): Integrate KeePassXC with web browsers
+| | |
+|---|---|
+| [Setup](docs/setup.md) | step by step, checks, uninstall |
+| [Use](docs/usage.md) | every notification, scripts, timeouts, settings |
+| [Troubleshooting](docs/troubleshooting.md) | symptom, cause, command |
+| [Security](docs/security.md) | what it protects and what it does not |
+| [Upgrade](docs/upgrade.md) | from 0.3 or 0.4 |
+| [Changelog](CHANGELOG.md) | what changed in each version |
+
+## When to use something else
+
+* **You want no question for each use.** KeePassXC can act as the desktop keyring
+  (*Settings → Secret Service Integration*). `pinentry-gnome3` and `pinentry-qt`
+  store passphrases there. KeePassXC then does not know which key or program a
+  request is for.
+* **You want access without any dialog, or a NixOS module.**
+  [haennes/pinentry-keepassxc](https://github.com/haennes/pinentry-keepassxc)
+  develops the original program in that direction.
+* **Your key is on a smartcard.** The card asks for its PIN through the ordinary
+  pinentry. This program passes that on and adds nothing.
+* **You sign on a server.** KeePassXC and the notifications need your desktop.
+
+Related: [git-credential-keepassxc](https://github.com/Frederick888/git-credential-keepassxc)
+does the same for git passwords.
+
+## Origin and license
+
+This is a fork of [amnore/pinentry-keepassxc](https://github.com/amnore/pinentry-keepassxc)
+by Chen Zhenge, with the Nix packaging by haennes. The idea and the format of the
+configuration file are theirs; the code is almost completely rewritten.
+
+[MIT](LICENSE). Report security problems as described in [SECURITY.md](SECURITY.md).

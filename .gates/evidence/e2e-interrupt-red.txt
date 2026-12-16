@@ -1,0 +1,15 @@
+FAIL: interrupted: the card stayed on the screen
+==> /tmp/kpxc.2P3ANt/cards.log <==
+card 2 GPG key requested: unlock KeePassXC | claude (pid 35) | in / | "John" ['unlock', 'reject']
+
+==> /tmp/kpxc.2P3ANt/import.log <==
+Successfully imported database.
+
+==> /tmp/kpxc.2P3ANt/locked.log <==
+
+==> /tmp/kpxc.2P3ANt/notifications.log <==
+
+==> /tmp/kpxc.2P3ANt/wrapper.log <==
+pinentry-keepassxc: waiting: the database is locked
+pinentry-keepassxc: rejected in the notification
+pinentry-keepassxc: waiting: the database is locked

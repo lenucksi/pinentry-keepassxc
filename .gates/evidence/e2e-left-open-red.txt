@@ -1,0 +1,25 @@
+FAIL: other: nothing explains the access request that stays open
+Successfully imported database.
+
+==> /tmp/kpxc.Fq0C0h/keepassxc.log <==
+
+==> /tmp/kpxc.Fq0C0h/locked.log <==
+
+==> /tmp/kpxc.Fq0C0h/notifications.log <==
+
+==> /tmp/kpxc.Fq0C0h/wrapper.log <==
+pinentry-keepassxc: waiting: the database is locked
+pinentry-keepassxc: rejected in the notification
+pinentry-keepassxc: waiting: the database is locked
+pinentry-keepassxc: interrupted by gpg-agent
+pinentry-keepassxc: waiting: cannot connect to /tmp/kpxc.Fq0C0h/run/app/org.keepassxc.KeePassXC/org.keepassxc.KeePassXC.BrowserServer: Connection refused (os error 111)
+pinentry-keepassxc: waiting: No logins found
+pinentry-keepassxc: rejected in the notification
+pinentry-keepassxc: waiting: No logins found
+pinentry-keepassxc: No logins found
+pinentry-keepassxc: waiting: No logins found
+pinentry-keepassxc: waiting: the entry has no password
+pinentry-keepassxc: rejected in the notification
+pinentry-keepassxc: the requesting program is gone
+pinentry-keepassxc: waiting: cannot connect to /tmp/kpxc.Fq0C0h/run/app/org.keepassxc.KeePassXC/org.keepassxc.KeePassXC.BrowserServer: Connection refused (os error 111)
+pinentry-keepassxc: the requesting program is gone

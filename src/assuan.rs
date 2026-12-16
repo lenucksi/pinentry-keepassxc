@@ -1,104 +1,439 @@
-use std::collections::HashMap;
-use std::io::{stdout, BufRead, BufReader, BufWriter, Write};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Mutex;
 
-use lazy_static::lazy_static;
+use zeroize::Zeroizing;
 
-use crate::keepassxc::get_passphrase;
-use crate::state::KEYGREP;
+use crate::approval::{get_passphrase, Answer};
+use crate::interrupt;
+use crate::requester::parse_owner;
+use crate::state::{lock, DESCRIPTION, KEYGRIP, OWNER};
 
-lazy_static! {
-    static ref CHILD: Mutex<Child> = Mutex::new(
-        Command::new("pinentry")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .args(std::env::args())
-            .spawn()
-            .unwrap(),
-    );
-    static ref CHILDOUT: Mutex<BufReader<ChildStdout>> =
-        Mutex::new(BufReader::new(CHILD.lock().unwrap().stdout.take().unwrap()));
-    static ref CHILDIN: Mutex<BufWriter<ChildStdin>> =
-        Mutex::new(BufWriter::new(CHILD.lock().unwrap().stdin.take().unwrap()));
-    static ref HANDLER: HashMap<&'static str, fn(&String) -> String> = {
-        let mut m: HashMap<&'static str, fn(&String) -> String> = HashMap::new();
-        m.insert("BYE", handle_bye);
-        m.insert("SETKEYINFO", handle_setkeyinfo);
-        m.insert("GETPIN", handle_getpin);
-        m
-    };
+struct ChildPinentry {
+    child: Child,
+    stdin: BufWriter<ChildStdin>,
+    stdout: BufReader<ChildStdout>,
 }
 
-pub fn handle_cmd(cmd: &String) -> String {
-    match cmd
-        .split_whitespace()
-        .next()
-        .and_then(|cmd| HANDLER.get(cmd))
-    {
-        Some(handler) => handler(cmd),
-        None => handle_default(cmd),
-    }
-}
+static CHILD: Mutex<Option<ChildPinentry>> = Mutex::new(None);
+/// A passphrase from KeePassXC went out, and whether the agent then complained.
+static SENT: Mutex<bool> = Mutex::new(false);
+static REFUSED: Mutex<bool> = Mutex::new(false);
 
-pub fn init() {
-    // Forward hello message
-    stdout()
-        .write_all(read_child().as_bytes())
-        .expect("Unable forward hello message");
-}
+const CANCELLED: &str = "ERR 83886179 cancelled\n";
 
-/**
- * Write to child
- */
-fn write_child(cmd: &String) {
-    let mut childin = CHILDIN.lock().unwrap();
-    childin
-        .write_all(cmd.as_bytes())
-        .expect("Unable to write to child");
-    childin.flush().expect("Unable to flush child");
-}
-
-/**
- * Read until reaching the end of a reply.
- */
-fn read_child() -> String {
-    let mut buf = String::new();
-    let mut childout = CHILDOUT.lock().unwrap();
-    loop {
-        let len = buf.len();
-        childout
-            .read_line(&mut buf)
-            .expect("Unable to read from child");
-        let line = &buf[len..];
-        if line.starts_with("OK ") || line.starts_with("ERR ") || line == "OK\n" {
-            break buf;
+/// Assuan data lines percent-escape `%`, CR and LF.
+/// The buffer never grows, because growing leaves a copy behind.
+pub fn escape_data(value: &str) -> Zeroizing<String> {
+    let mut escaped = Zeroizing::new(String::with_capacity(value.len() * 3));
+    for character in value.chars() {
+        match character {
+            '%' => escaped.push_str("%25"),
+            '\r' => escaped.push_str("%0D"),
+            '\n' => escaped.push_str("%0A"),
+            other => escaped.push(other),
         }
     }
+    escaped
 }
 
-fn handle_default(cmd: &String) -> String {
-    // forward to child
-    write_child(cmd);
-    read_child()
+fn hex_digit(byte: u8) -> Option<u8> {
+    (byte as char).to_digit(16).map(|digit| digit as u8)
 }
 
-fn handle_bye(cmd: &String) -> String {
-    let reply = handle_default(cmd);
-    CHILD.lock().unwrap().wait().expect("Child wasn't running");
+/// The inverse of [`escape_data`].
+pub fn unescape_data(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            if let (Some(high), Some(low)) =
+                (hex_digit(bytes[index + 1]), hex_digit(bytes[index + 2]))
+            {
+                out.push(high * 16 + low);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn write(output: &mut impl Write, text: &str) {
+    let _ = output.write_all(text.as_bytes());
+    let _ = output.flush();
+}
+
+/// The child is the dialog; the package name is the default, an environment
+/// variable points the tests at a script that answers like one.
+fn pinentry_program() -> String {
+    std::env::var("PINENTRY_KEEPASSXC_PINENTRY").unwrap_or_else(|_| "pinentry".to_string())
+}
+
+fn spawn() -> Option<ChildPinentry> {
+    let mut child = Command::new(pinentry_program())
+        .args(std::env::args().skip(1))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .ok()?;
+    interrupt::set_dialog(Some(child.id()));
+    let stdin = BufWriter::new(child.stdin.take()?);
+    let stdout = BufReader::new(child.stdout.take()?);
+    Some(ChildPinentry {
+        child,
+        stdin,
+        stdout,
+    })
+}
+
+/// May hold a typed passphrase. An Assuan line has at most 1000 bytes, so these
+/// buffers do not grow in practice.
+fn read_reply(reader: &mut impl BufRead) -> Zeroizing<String> {
+    let mut reply = Zeroizing::new(String::with_capacity(4096));
+    loop {
+        let mut line = Zeroizing::new(String::with_capacity(1024));
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                reply.push_str(&line);
+                let trimmed = line.trim_end_matches(['\r', '\n']);
+                if trimmed.starts_with("OK") || trimmed.starts_with("ERR") {
+                    break;
+                }
+            }
+        }
+    }
     reply
 }
 
-fn handle_setkeyinfo(cmd: &String) -> String {
-    let mut keygrep = KEYGREP.lock().unwrap();
-    *keygrep = cmd.split_whitespace().nth(1).map(|s| s.to_string());
-    handle_default(cmd)
+fn forward(child: &mut ChildPinentry, command: &str) -> Zeroizing<String> {
+    if child.stdin.write_all(command.as_bytes()).is_err() || child.stdin.flush().is_err() {
+        return Zeroizing::new("ERR 83886179 io error\n".to_string());
+    }
+    let reply = read_reply(&mut child.stdout);
+    if reply.is_empty() {
+        // It ended without an answer, or was interrupted.
+        return Zeroizing::new(CANCELLED.to_string());
+    }
+    reply
 }
 
-fn handle_getpin(cmd: &String) -> String {
-    if let Ok(passphrase) = get_passphrase() {
-        "D ".to_owned() + passphrase.as_str() + "\nOK\n"
+/// The child's reply, or `otherwise` when there is no child.
+fn relay(command: &str, otherwise: &str) -> Zeroizing<String> {
+    match lock(&CHILD).as_mut() {
+        Some(child) => forward(child, command),
+        None => Zeroizing::new(otherwise.to_string()),
+    }
+}
+
+pub fn init(output: &mut impl Write) {
+    match spawn() {
+        Some(mut child) => {
+            let hello = read_reply(&mut child.stdout);
+            write(output, &hello);
+            *lock(&CHILD) = Some(child);
+        }
+        None => write(output, "OK Pleased to meet you\n"),
+    }
+}
+
+fn getpin(command: &str) -> Zeroizing<String> {
+    let answer = if *lock(&REFUSED) {
+        Answer::Dialog("the passphrase in KeePassXC is wrong".to_string())
     } else {
-        handle_default(cmd)
+        get_passphrase()
+    };
+    let reason = match answer {
+        Answer::Passphrase(passphrase) => {
+            *lock(&SENT) = true;
+            let data = escape_data(&passphrase);
+            let mut reply = Zeroizing::new(String::with_capacity(data.len() + 8));
+            for part in ["D ", data.as_str(), "\nOK\n"] {
+                reply.push_str(part);
+            }
+            return reply;
+        }
+        Answer::Rejected(reason) => {
+            eprintln!("pinentry-keepassxc: {reason}");
+            return Zeroizing::new(CANCELLED.to_string());
+        }
+        Answer::Dialog(reason) => reason,
+    };
+    eprintln!("pinentry-keepassxc: {reason}");
+    relay(command, CANCELLED)
+}
+
+/// Handles one agent command and returns false when the session is over.
+pub fn handle(command: &str, output: &mut impl Write) -> bool {
+    let name = command.split_whitespace().next().unwrap_or_default();
+    let reply = match name {
+        "BYE" => {
+            let reply = relay(command, "OK\n");
+            write(output, &reply);
+            if let Some(mut child) = lock(&CHILD).take() {
+                let _ = child.child.wait();
+                interrupt::set_dialog(None);
+            }
+            return false;
+        }
+        "SETKEYINFO" => {
+            // gpg-agent sends "n/<grip>", "s/<grip>" or "u/<cacheid>"; only the
+            // first two identify a key. "--clear" means no key at all.
+            let argument = command.split_whitespace().nth(1).unwrap_or_default();
+            let keygrip = argument
+                .split_once('/')
+                .filter(|(mode, _)| *mode == "n" || *mode == "s")
+                .map(|(_, grip)| grip);
+            (*lock(&SENT), *lock(&REFUSED)) = (false, false);
+            *lock(&KEYGRIP) = keygrip.filter(|grip| !grip.is_empty()).map(str::to_string);
+            relay(command, "OK\n")
+        }
+        "OPTION" => {
+            let option = command.split_once(' ').map_or("", |(_, rest)| rest.trim());
+            if let Some(pid) = parse_owner(option) {
+                *lock(&OWNER) = Some(pid);
+            }
+            if option == "allow-external-password-cache" {
+                // The dialog would answer out of the OS keyring without asking.
+                Zeroizing::new("OK\n".to_string())
+            } else {
+                relay(command, "OK\n")
+            }
+        }
+        "SETDESC" => {
+            let text = command
+                .split_once(' ')
+                .map_or("", |(_, rest)| rest.trim_end());
+            *lock(&DESCRIPTION) = Some(unescape_data(text));
+            relay(command, "OK\n")
+        }
+        "SETERROR" => {
+            // The agent tried the passphrase and it was wrong. The entry will
+            // not change by itself, so the dialog takes over.
+            if *lock(&SENT) {
+                *lock(&REFUSED) = true;
+            }
+            relay(command, "OK\n")
+        }
+        "GETPIN" => getpin(command),
+        _ => relay(command, "OK\n"),
+    };
+    write(output, &reply);
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        escape_data, getpin, handle, init, interrupt, read_reply, unescape_data, CANCELLED, CHILD,
+        REFUSED, SENT,
+    };
+    use crate::harness::{executable, serial, EnvGuard, TempDir};
+    use crate::state::{lock, DESCRIPTION, KEYGRIP, OWNER};
+
+    const PROGRAM: &str = "PINENTRY_KEEPASSXC_PINENTRY";
+
+    /// A child that answers like a pinentry dialog: one greeting, then one reply
+    /// per command line, and an exit on BYE so `wait()` returns.
+    const ECHO: &str = "printf 'OK ready\\n'
+while read -r line; do
+  case \"$line\" in
+    BYE*) printf 'OK bye\\n'; exit 0 ;;
+    *) printf 'OK\\n' ;;
+  esac
+done
+";
+
+    fn with_program(program: &std::path::Path) -> EnvGuard {
+        EnvGuard::new(&[(PROGRAM, Some(program.to_str().expect("a utf-8 path")))])
+    }
+
+    /// Drops the child the static holds, so a test leaves no process behind.
+    fn reset_child() {
+        if let Some(mut child) = lock(&CHILD).take() {
+            let _ = child.child.kill();
+            let _ = child.child.wait();
+            interrupt::set_dialog(None);
+        }
+    }
+
+    /// One dialog session: `body` is the child's script, `run` sees what the
+    /// session wrote for the agent.
+    fn session(name: &str, body: &str, run: impl FnOnce(&mut Vec<u8>)) {
+        let dir = TempDir::new(name);
+        executable(&dir.path().join("pinentry"), body);
+        let _program = with_program(&dir.path().join("pinentry"));
+        reset_child();
+        let mut output = Vec::new();
+        init(&mut output);
+        run(&mut output);
+        reset_child();
+    }
+
+    #[test]
+    fn init_repeats_the_child_greeting() {
+        let _serial = serial();
+        session("assuan-init", ECHO, |output| {
+            assert_eq!(String::from_utf8_lossy(output), "OK ready\n");
+        });
+    }
+
+    #[test]
+    fn init_answers_itself_without_a_child() {
+        let _serial = serial();
+        reset_child();
+        let mut output = Vec::new();
+        let _program = with_program(std::path::Path::new("/nonexistent/pinentry"));
+        init(&mut output);
+        assert_eq!(String::from_utf8_lossy(&output), "OK Pleased to meet you\n");
+    }
+
+    #[test]
+    fn setkeyinfo_keeps_a_key_grip_and_drops_the_rest() {
+        let _serial = serial();
+        reset_child();
+        let mut output = Vec::new();
+        for (command, expected) in [
+            ("SETKEYINFO n/ABC\n", Some("ABC")),
+            ("SETKEYINFO s/DEF\n", Some("DEF")),
+            ("SETKEYINFO u/cacheid\n", None),
+            ("SETKEYINFO --clear\n", None),
+            ("SETKEYINFO n/\n", None),
+        ] {
+            assert!(handle(command, &mut output));
+            assert_eq!(lock(&KEYGRIP).as_deref(), expected, "for {command}");
+        }
+        assert_eq!(String::from_utf8_lossy(&output), "OK\n".repeat(5));
+    }
+
+    #[test]
+    fn remembers_who_asks_and_for_which_key() {
+        let _serial = serial();
+        reset_child();
+        let mut output = Vec::new();
+        assert!(handle("OPTION owner=4711/1000 host\n", &mut output));
+        assert!(handle("OPTION ttyname=/dev/pts/1\n", &mut output));
+        assert!(handle("SETDESC Enter%0A\"John\"\n", &mut output));
+        assert_eq!(*lock(&OWNER), Some(4711));
+        assert_eq!(lock(&DESCRIPTION).as_deref(), Some("Enter\n\"John\""));
+        *lock(&OWNER) = None;
+    }
+
+    #[test]
+    fn keeps_the_os_keyring_out_of_the_dialog() {
+        let _serial = serial();
+        let body =
+            "printf 'OK ready\\n'\nwhile read -r line; do printf 'ERR 1 forwarded\\n'; done\n";
+        session("assuan-keyring", body, |output| {
+            assert!(handle("OPTION allow-external-password-cache\n", output));
+            assert!(String::from_utf8_lossy(output).ends_with("ready\nOK\n"));
+            assert!(handle("OPTION grab\n", output));
+            assert!(String::from_utf8_lossy(output).ends_with("ERR 1 forwarded\n"));
+        });
+    }
+
+    #[test]
+    fn a_wrong_passphrase_is_not_sent_twice() {
+        let _serial = serial();
+        reset_child();
+        let mut output = Vec::new();
+        for (sent, refused) in [(false, false), (true, true)] {
+            assert!(handle("SETKEYINFO --clear\n", &mut output));
+            *lock(&SENT) = sent;
+            assert!(handle("SETERROR Bad passphrase\n", &mut output));
+            assert_eq!(*lock(&REFUSED), refused);
+        }
+        *lock(&KEYGRIP) = Some("ABC".to_string());
+        // Without a child the dialog cannot open; a lookup would have blocked.
+        assert_eq!(getpin("GETPIN\n").as_str(), CANCELLED);
+        assert!(handle("SETKEYINFO --clear\n", &mut output));
+        assert!(!*lock(&REFUSED), "a new key starts over");
+    }
+
+    #[test]
+    fn bye_ends_the_session_and_waits_for_the_child() {
+        let _serial = serial();
+        session("assuan-bye", ECHO, |output| {
+            assert!(!handle("BYE\n", output));
+        });
+        assert!(lock(&CHILD).is_none());
+    }
+
+    #[test]
+    fn getpin_falls_back_to_the_dialog_passphrase() {
+        let _serial = serial();
+        *lock(&KEYGRIP) = None;
+        // A dialog that answers an escaped passphrase, as gpg-agent would see it.
+        let body =
+            "printf 'OK ready\\n'\nwhile read -r line; do printf 'D sec%%0Aret\\nOK\\n'; done\n";
+        session("assuan-getpin", body, |output| {
+            assert!(handle("GETPIN\n", output));
+            assert!(String::from_utf8_lossy(output).ends_with("D sec%0Aret\nOK\n"));
+        });
+    }
+
+    #[test]
+    fn getpin_without_a_child_reports_a_cancelled_dialog() {
+        let _serial = serial();
+        reset_child();
+        *lock(&KEYGRIP) = None;
+        let mut output = Vec::new();
+        assert!(handle("GETPIN\n", &mut output));
+        assert_eq!(String::from_utf8_lossy(&output), "ERR 83886179 cancelled\n");
+    }
+
+    #[test]
+    fn getpin_with_a_dead_child_reports_the_io_error() {
+        let _serial = serial();
+        *lock(&KEYGRIP) = None;
+        session("assuan-dead", ECHO, |output| {
+            let mut child = lock(&CHILD).take().expect("a child");
+            let _ = child.child.kill();
+            let _ = child.child.wait();
+            *lock(&CHILD) = Some(child);
+            assert!(handle("GETPIN\n", output));
+            assert!(String::from_utf8_lossy(output).contains("ERR 83886179 io error"));
+        });
+    }
+
+    #[test]
+    fn forwards_every_other_command() {
+        let _serial = serial();
+        session("assuan-forward", ECHO, |output| {
+            assert!(handle("GETINFO flavor\n", output));
+            assert!(String::from_utf8_lossy(output).ends_with("OK\n"));
+        });
+    }
+
+    #[test]
+    fn stops_reading_a_dialog_that_never_confirms() {
+        let mut reader = std::io::Cursor::new(b"INQUIRE NEEDPIN\n".to_vec());
+        assert_eq!(read_reply(&mut reader).as_str(), "INQUIRE NEEDPIN\n");
+    }
+
+    #[test]
+    fn escapes_percent_and_newlines() {
+        assert_eq!(escape_data("100%").as_str(), "100%25");
+        assert_eq!(escape_data("a\nb").as_str(), "a%0Ab");
+        assert_eq!(escape_data("a\r\nb").as_str(), "a%0D%0Ab");
+    }
+
+    #[test]
+    fn leaves_plain_text_untouched() {
+        assert_eq!(
+            escape_data("correct horse battery staple").as_str(),
+            "correct horse battery staple"
+        );
+    }
+
+    #[test]
+    fn round_trips_escaped_data() {
+        let secret = "pa%ss\r\nword\nümlaut";
+        assert_eq!(unescape_data(&escape_data(secret)), secret);
+        assert_eq!(unescape_data("100%"), "100%");
     }
 }

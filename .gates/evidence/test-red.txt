@@ -1,0 +1,39 @@
+$ bash scripts/dev.sh cargo test --locked
+   Compiling pinentry-keepassxc v0.4.0 (/work)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.39s
+     Running unittests src/lib.rs (/target/debug/build/pinentry-keepassxc/d1f0b477d79c3898/out/pinentry_keepassxc-d1f0b477d79c3898)
+
+running 14 tests
+test assuan::tests::escapes_percent_and_newlines ... ok
+test assuan::tests::leaves_plain_text_untouched ... ok
+test config::gate_tests::planted_failure ... FAILED
+test config::tests::accepts_complete_config ... ok
+test config::tests::rejects_missing_key ... ok
+test keepassxc::tests::covers_native_flatpak_and_snap_socket_layouts ... ok
+test config::tests::rejects_broken_json ... ok
+test keepassxc::tests::parses_wait_override ... ok
+test keepassxc::tests::reads_a_complete_line ... ok
+test keepassxc::tests::detects_missing_entries ... ok
+test keepassxc::tests::waits_for_closed_keepassxc_and_locked_database ... ok
+test keepassxc::tests::first_existing_is_none_without_sockets ... ok
+test keepassxc::tests::first_existing_prefers_the_app_socket ... ok
+test keepassxc::tests::rejects_oversized_replies ... ok
+
+failures:
+
+---- config::gate_tests::planted_failure stdout ----
+
+thread 'config::gate_tests::planted_failure' (217) panicked at src/config.rs:87:9:
+assertion `left == right` failed
+  left: 1
+ right: 2
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    config::gate_tests::planted_failure
+
+test result: FAILED. 13 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+error: test failed, to rerun pass `--lib`
+EXIT=101

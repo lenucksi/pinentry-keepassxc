@@ -1,0 +1,7 @@
+$ prek run release --all-files
+release decision.........................................................Failed
+- hook id: release
+- exit code: 1
+
+  FAIL: fixed on main: expected '0.5.1|security RUSTSEC-1', got '0.5.2|security RUSTSEC-1'
+EXIT=1

@@ -1,0 +1,120 @@
+name: Release
+
+# Runs after the gates on main, and once a day because a vulnerability can become
+# known after its fix was merged. scripts/release-version.sh decides. Never pushes
+# to main: a commit made with this token would start no checks.
+on:
+  workflow_call:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * *"
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  decide:
+    name: Decide
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.decide.outputs.version }}
+      reason: ${{ steps.decide.outputs.reason }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: decide
+        run: |
+          podman run --rm -v "$PWD:/repo:ro" -w /repo \
+            cgr.dev/chainguard/wolfi-base:latest@sha256:b2263385f8ed41865929eb215339cb5671babc4a2517d27230a08a7031f9742f \
+            sh -c 'apk add --no-cache bash cargo-audit git jq >&2 &&
+              git config --global --add safe.directory /repo &&
+              bash scripts/release-version.sh' > decision
+          { echo "version=$(sed -n 1p decision)"; echo "reason=$(sed -n 2p decision)"; } |
+            tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Build
+    needs: [decide]
+    if: needs.decide.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    env:
+      BINARY: dist/pinentry-keepassxc-x86_64-linux
+      VERSION: ${{ needs.decide.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash scripts/set-version.sh "$VERSION"
+      - run: bash scripts/build-static.sh "$BINARY"
+      # The file that is published, on the oldest supported system and against a
+      # real KeePassXC.
+      - name: Start it on Debian 12
+        run: |
+          answer=$(podman run --rm --network=none -v "$PWD/dist:/dist:ro" \
+            docker.io/library/debian:12-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e \
+            sh -c 'echo BYE | /dist/*')
+          [[ $answer == OK* ]]
+      - run: podman build -t pinentry-keepassxc-e2e:1 -f containers/e2e.Containerfile .
+      - run: bash scripts/e2e-keepassxc.sh "$BINARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binary
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: [decide, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # the tag and the release
+      id-token: write # signs the attestation
+      attestations: write # stores it
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.decide.outputs.version }}
+      REASON: ${{ needs.decide.outputs.reason }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binary
+          path: dist
+      - name: Notes and checksums
+        run: |
+          LAST=$(git tag --list 'v[0-9]*' --sort=-version:refname | head -n 1)
+          export LAST
+          read -ra reason <<< "$REASON"
+          bash scripts/release-notes.sh "$VERSION" "${reason[@]}" > notes.md
+          (cd dist && sha256sum pinentry-keepassxc-* > SHA256SUMS)
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/pinentry-keepassxc-*
+      - name: Tag and release
+        run: |
+          bash scripts/set-version.sh "$VERSION"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          # Only a security release has a version that is not on main. Its commit
+          # is reachable through the tag alone.
+          git diff --quiet || git commit -qam "chore: release $VERSION"
+          git tag "v$VERSION"
+          gh auth setup-git
+          git push "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/v$VERSION"
+          gh release create "v$VERSION" dist/* --verify-tag --title "$VERSION" --notes-file notes.md

@@ -1,0 +1,15 @@
+$ prek run shfmt --all-files
+shfmt....................................................................Failed
+- hook id: shfmt
+- exit code: 1
+
+  diff scripts/planted.sh.orig scripts/planted.sh
+  --- scripts/planted.sh.orig
+  +++ scripts/planted.sh
+  @@ -1,4 +1,4 @@
+   #!/usr/bin/env bash
+   if true; then
+  -        echo x
+  +  echo x
+   fi
+EXIT=1

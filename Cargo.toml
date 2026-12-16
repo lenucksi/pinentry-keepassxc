@@ -1,17 +1,27 @@
 [package]
 name = "pinentry-keepassxc"
-version = "0.3.1"
+version = "0.5.0"
 authors = ["Chen Zhenge <Mr.ChenWithCapsule@outlook.com>"]
-edition = "2018"
-
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+edition = "2021"
+description = "pinentry program that reads the passphrase from a KeePassXC database"
+license = "MIT"
 
 [dependencies]
-lazy_static = "^1.4"
-json = "^0.12.4"
-crypto_box = "^0.5"
-xsalsa20poly1305 = "^0.6"
-rand = {version = "^0.7", features = ["getrandom"]}
-base64 = "^0.13"
-directories = "^3.0"
-log = "^0.4"
+base64 = "0.23"
+crypto_box = "0.9"
+directories = "6"
+futures-lite = "2"
+notify-rust = "4"
+rustix = { version = "1", features = ["process"] }
+serde_json = "1"
+signal-hook = "0.4.6"
+zeroize = "1"
+
+[profile.release]
+strip = true
+
+# 4.19.0 plus one change in src/xdg/zbus_rs.rs: one signal stream for the whole
+# wait. The released crate drops a click when the server closes the card in the
+# same moment, as GNOME does. Remove this once a release contains the fix.
+[patch.crates-io]
+notify-rust = { path = "vendor/notify-rust" }

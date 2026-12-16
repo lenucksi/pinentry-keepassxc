@@ -1,0 +1,40 @@
+$ bash scripts/dev.sh cargo clippy --all-targets -- -D warnings
+    Checking pinentry-keepassxc v0.4.0 (/work)
+error: items after a test module
+  --> src/config.rs:61:1
+   |
+61 | mod tests {
+   | ^^^^^^^^^
+...
+83 | pub fn _lint_violation(x: bool) -> bool { if x == true { true } else { false } }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#items_after_test_module
+   = note: `-D clippy::items-after-test-module` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(clippy::items_after_test_module)]`
+   = help: move the items to before the test module was defined
+
+error: this if-then-else expression returns a bool literal
+  --> src/config.rs:83:43
+   |
+83 | pub fn _lint_violation(x: bool) -> bool { if x == true { true } else { false } }
+   |                                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: you can reduce it to: `x == true`
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#needless_bool
+   = note: `-D clippy::needless-bool` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(clippy::needless_bool)]`
+
+error: equality checks against true are unnecessary
+  --> src/config.rs:83:46
+   |
+83 | pub fn _lint_violation(x: bool) -> bool { if x == true { true } else { false } }
+   |                                              ^^^^^^^^^ help: try: `x`
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#bool_comparison
+   = note: `-D clippy::bool-comparison` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(clippy::bool_comparison)]`
+
+error: could not compile `pinentry-keepassxc` (lib) due to 2 previous errors
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `pinentry-keepassxc` (lib test) due to 3 previous errors
+EXIT=101

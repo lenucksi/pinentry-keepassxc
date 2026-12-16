@@ -1,0 +1,22 @@
+$ prek run zizmor --all-files
+zizmor...................................................................Failed
+- hook id: zizmor
+- exit code: 14
+
+  INFO zizmor: 🌈 zizmor v1.33.1
+   INFO audit: zizmor: 🌈 completed .github/actions/images/action.yml
+   INFO audit: zizmor: 🌈 completed .github/workflows/ci.yml
+   INFO audit: zizmor: 🌈 completed .github/workflows/demo.yml
+   INFO audit: zizmor: 🌈 completed .github/workflows/release.yml
+   INFO audit: zizmor: 🌈 completed .github/workflows/weekly.yml
+  error[excessive-permissions]: overly broad permissions
+   --> .github/workflows/ci.yml:8:1
+    |
+  8 | permissions: write-all
+    | ^^^^^^^^^^^^^^^^^^^^^^ uses write-all permissions
+    |
+    = note: audit confidence → High
+    = help: audit documentation → https://docs.zizmor.sh/audits/#excessive-permissions
+
+  1 finding: 0 informational, 0 low, 0 medium, 1 high
+EXIT=1

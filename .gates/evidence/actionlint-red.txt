@@ -1,0 +1,14 @@
+$ prek run actionlint --all-files
+actionlint...............................................................Failed
+- hook id: actionlint
+- exit code: 1
+
+  .github/workflows/ci.yml:46:3: job "summary" needs job "gate" which does not exist in this workflow [job-needs]
+     |
+  46 |   summary:
+     |   ^~~~~~~~
+  .github/workflows/ci.yml:54:22: property "gates" is not defined in object type {} [expression]
+     |
+  54 |           GATES: ${{ needs.gates.result }}
+     |                      ^~~~~~~~~~~~~~~~~~
+EXIT=1

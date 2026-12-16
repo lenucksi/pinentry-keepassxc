@@ -1,0 +1,7 @@
+ignored:
+  # Both ask for exact versions. Here the base image is pinned and the tools are
+  # not: with exact pins they would go stale. `tool-versions` prints what is in use.
+  - DL3018
+  - DL3041
+  # One layer per tool is on purpose: a change does not rebuild all of them.
+  - DL3059

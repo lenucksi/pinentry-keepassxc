@@ -1,0 +1,10 @@
+$ prek run trufflehog-history --all-files --stage pre-push
+trufflehog, every commit since the fork..................................Failed
+- hook id: trufflehog-history
+- exit code: 183
+
+  {"level":"info-0","ts":"2026-12-16T10:07:09Z","logger":"trufflehog","msg":"running source","source_manager_worker_id":"Me2xH","with_units":true}
+  {"level":"info-0","ts":"2026-12-16T10:07:09Z","logger":"trufflehog","msg":"scanning repo","source_manager_worker_id":"Me2xH","unit_kind":"dir","unit":"/tmp/trufflehog-41-3222899952","repo":"file:///tmp/tmp.jJZfLw","base":"6de6a8f1244cbeae1d7ab5f520e3c52a80fa8080"}
+  {"level":"info-0","ts":"2026-12-16T10:07:10Z","logger":"trufflehog","msg":"finished scanning","chunks":426,"bytes":630311,"verified_secrets":0,"unverified_secrets":1,"scan_duration":"1.078268374s","trufflehog_version":"3.95.5","verification_caching":{"Hits":0,"Misses":0,"HitsWasted":0,"AttemptsSaved":0,"VerificationTimeSpentMS":0}}
+  planted.pem:1 e1d4991b753ba811da1afcadfb8ac1aac9e8155c
+EXIT=1

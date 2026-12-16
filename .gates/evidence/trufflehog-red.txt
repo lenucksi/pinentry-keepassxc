@@ -1,0 +1,9 @@
+$ prek run trufflehog --all-files
+trufflehog...............................................................Failed
+- hook id: trufflehog
+- exit code: 183
+
+  {"level":"info-0","ts":"2026-12-16T10:07:03Z","logger":"trufflehog","msg":"running source","source_manager_worker_id":"qRGOq","with_units":true}
+  {"level":"info-0","ts":"2026-12-16T10:07:03Z","logger":"trufflehog","msg":"finished scanning","chunks":166,"bytes":644868,"verified_secrets":0,"unverified_secrets":1,"scan_duration":"22.883671ms","trufflehog_version":"3.95.5","verification_caching":{"Hits":0,"Misses":0,"HitsWasted":0,"AttemptsSaved":0,"VerificationTimeSpentMS":0}}
+  planted.pem:1
+EXIT=1

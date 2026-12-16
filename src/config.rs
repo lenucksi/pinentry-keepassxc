@@ -1,46 +1,203 @@
-use std::fs::File;
-use std::io::Read;
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 
-use directories::BaseDirs;
-use json::{object, parse};
-use lazy_static::lazy_static;
+use serde_json::{json, Value};
 
-use crate::state::{ID, ID_KEY};
+use crate::state::{ensure_id_key, lock, ID, ID_KEY};
 
-lazy_static! {
-    static ref BASEDIRS: BaseDirs = BaseDirs::new().unwrap();
-    static ref CONFIG_PATH: PathBuf =
-        PathBuf::from(BASEDIRS.config_dir().join("pinentry-keepassxcrc"));
+const CONFIG_NAME: &str = "pinentry-keepassxcrc";
+
+fn config_path() -> Option<PathBuf> {
+    directories::BaseDirs::new().map(|dirs| dirs.config_dir().join(CONFIG_NAME))
+}
+
+/// The association with the KeePassXC database. Other keys, such as those of
+/// older versions, are ignored.
+#[derive(Debug, PartialEq)]
+pub struct Config {
+    pub id: String,
+    pub id_key: String,
+}
+
+fn parse(contents: &str) -> Option<Config> {
+    let value: Value = serde_json::from_str(contents).ok()?;
+    Some(Config {
+        id: value.get("id")?.as_str()?.to_string(),
+        id_key: value.get("idKey")?.as_str()?.to_string(),
+    })
 }
 
 pub fn load() {
-    match File::open(CONFIG_PATH.as_path()) {
-        Err(_) => (),
-        Ok(mut file) => {
-            let mut conf = String::new();
-            file.read_to_string(&mut conf)
-                .expect("Cannot read config file");
-            let obj = parse(&conf).unwrap();
-            *ID.lock().unwrap() = obj["id"].as_str().map(|s| s.to_string());
-            *ID_KEY.lock().unwrap() = obj["idKey"].as_str().map(|s| s.to_string()).unwrap();
-        }
+    let Some(path) = config_path() else { return };
+    let mut contents = String::new();
+    if File::open(&path)
+        .and_then(|mut file| file.read_to_string(&mut contents))
+        .is_err()
+    {
+        return;
+    }
+    if let Some(config) = parse(&contents) {
+        *lock(&ID) = Some(config.id);
+        *lock(&ID_KEY) = Some(config.id_key);
     }
 }
 
 pub fn store() {
-    if ID.lock().unwrap().is_none() {
+    ensure_id_key();
+    let (Some(id), Some(id_key)) = (lock(&ID).clone(), lock(&ID_KEY).clone()) else {
         return;
+    };
+    let Some(path) = config_path() else { return };
+    let payload = json!({ "id": id, "idKey": id_key }).to_string();
+    let result = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&path)
+        .and_then(|mut file| file.write_all(payload.as_bytes()));
+    if let Err(error) = result {
+        eprintln!(
+            "pinentry-keepassxc: cannot write {}: {error}",
+            path.display()
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    use super::{load, parse, store, Config};
+    use crate::harness::{serial, EnvGuard, TempDir};
+    use crate::state::{lock, ID, ID_KEY};
+
+    const SECRET: &str = "c2VjcmV0";
+
+    fn sample() -> Config {
+        Config {
+            id: "gpg".to_string(),
+            id_key: SECRET.to_string(),
+        }
     }
 
-    match File::create(CONFIG_PATH.as_path()) {
-        Err(_) => (),
-        Ok(mut file) => {
-            let conf = object! {
-                idKey: ID_KEY.lock().unwrap().as_str(),
-                id: ID.lock().unwrap().as_ref().unwrap().as_str(),
-            };
-            conf.write(&mut file).expect("Cannot write to config file");
-        }
+    /// A private config directory, with the environment pointed at it.
+    fn with_config(name: &str, body: impl FnOnce(&Path)) {
+        let dir = TempDir::new(name);
+        let _home = EnvGuard::new(&[(
+            "XDG_CONFIG_HOME",
+            Some(dir.path().to_str().expect("a utf-8 path")),
+        )]);
+        body(dir.path());
+    }
+
+    fn reset() {
+        *lock(&ID) = None;
+        *lock(&ID_KEY) = None;
+    }
+
+    /// The association `store` writes and `load` reads back.
+    fn seed_association() {
+        reset();
+        *lock(&ID) = Some("gpg".to_string());
+        *lock(&ID_KEY) = Some(SECRET.to_string());
+    }
+
+    #[test]
+    fn accepts_complete_config() {
+        assert_eq!(parse(r#"{"id":"gpg","idKey":"c2VjcmV0"}"#), Some(sample()));
+    }
+
+    #[test]
+    fn rejects_broken_json() {
+        assert_eq!(parse("{"), None);
+    }
+
+    #[test]
+    fn rejects_missing_key() {
+        assert_eq!(parse(r#"{"id":"gpg"}"#), None);
+    }
+
+    #[test]
+    fn reads_a_file_of_an_older_version() {
+        let parsed =
+            parse(r#"{"id":"gpg","idKey":"c2VjcmV0","store_typed":true,"push_group":"GPG"}"#);
+        assert_eq!(parsed, Some(sample()));
+    }
+
+    #[test]
+    fn store_then_load_round_trips_every_key() {
+        let _serial = serial();
+        with_config("config-round-trip", |path| {
+            seed_association();
+            store();
+
+            let file = path.join(super::CONFIG_NAME);
+            let mode = std::fs::metadata(&file)
+                .expect("the config file")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "the association is private");
+            let written = std::fs::read_to_string(&file).expect("read the config file");
+            assert_eq!(parse(&written), Some(sample()));
+
+            reset();
+            load();
+            assert_eq!(lock(&ID).as_deref(), Some("gpg"));
+            assert_eq!(lock(&ID_KEY).as_deref(), Some(SECRET));
+        });
+        reset();
+    }
+
+    #[test]
+    fn load_without_a_file_keeps_the_defaults() {
+        let _serial = serial();
+        with_config("config-missing", |_| {
+            reset();
+            *lock(&ID_KEY) = Some(SECRET.to_string());
+            load();
+            assert_eq!(lock(&ID).as_deref(), None);
+            assert_eq!(lock(&ID_KEY).as_deref(), Some(SECRET));
+        });
+    }
+
+    #[test]
+    fn load_ignores_a_malformed_file() {
+        let _serial = serial();
+        with_config("config-malformed", |path| {
+            std::fs::write(path.join(super::CONFIG_NAME), "{").expect("write broken json");
+            reset();
+            load();
+            assert_eq!(lock(&ID).as_deref(), None);
+            assert_eq!(lock(&ID_KEY).as_deref(), None);
+        });
+        reset();
+    }
+
+    #[test]
+    fn store_without_an_association_writes_nothing() {
+        let _serial = serial();
+        with_config("config-no-association", |path| {
+            reset();
+            store();
+            assert!(!path.join(super::CONFIG_NAME).exists());
+        });
+    }
+
+    #[test]
+    fn store_reports_a_directory_it_cannot_write() {
+        let _serial = serial();
+        with_config("config-unwritable", |path| {
+            let nested = path.join("absent");
+            let _home =
+                EnvGuard::new(&[("XDG_CONFIG_HOME", Some(nested.to_str().expect("utf-8")))]);
+            seed_association();
+            store();
+            assert!(!nested.join(super::CONFIG_NAME).exists());
+        });
+        reset();
     }
 }

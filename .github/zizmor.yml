@@ -1,0 +1,5 @@
+rules:
+  # It wants `$/` instead of `./` for our own actions. actionlint 1.7.12 still takes
+  # that for an error. Remove this when actionlint knows it.
+  self-repository:
+    disable: true
