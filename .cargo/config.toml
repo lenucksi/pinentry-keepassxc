@@ -1,0 +1,4 @@
+# Protects against a hijacked release that is found out within hours. For a fix
+# that cannot wait: CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update
+[registry]
+global-min-publish-age = "36 hours"

@@ -29,3 +29,4 @@
 {"gate":"secrets-scan","observedExit":1,"violation":"a generated private key, added in one commit and removed in the next","evidence":".gates/evidence/trufflehog-history-red.txt","recordedAt":"2026-12-16T10:07:11.000Z"}
 {"gate":"test","observedExit":1,"violation":"release-version.sh skips a patch version","evidence":".gates/evidence/release-red.txt","recordedAt":"2026-12-16T10:05:06.000Z"}
 {"gate":"duplication","observedExit":1,"violation":"planted the same 6-line helper in src/assuan.rs and src/config.rs, jscpd 5.5 with --min-lines 6","evidence":".gates/evidence/duplication-red.txt","recordedAt":"2026-12-29T19:08:55.000Z"}
+{"gate":"freshness","observedExit":1,"violation":"base64 0.22 instead of 0.23; older minor and patch versions of zbus and serde_json stay green","evidence":".gates/evidence/freshness-red.txt","recordedAt":"2026-12-29T22:29:36.000Z"}

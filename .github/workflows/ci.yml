@@ -26,7 +26,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/images
       # The same hooks as before a push. Without `freshness`: otherwise a new
-      # version of any crate stops every pull request. `weekly` reports those.
+      # major version of a crate stops every pull request. `weekly` reports those.
       - run: prek run --all-files --stage pre-push --show-diff-on-failure
         env:
           SKIP: freshness

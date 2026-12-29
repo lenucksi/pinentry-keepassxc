@@ -13,7 +13,7 @@ Gate table for this repository. `prek run --all-files` is the entry point
 | coverage | `bash scripts/dev.sh cargo llvm-cov --fail-under-file-lines 85` |
 | security | `bash scripts/dev.sh cargo audit` |
 | secrets-scan | `bash scripts/dev.sh gitleaks detect --source . --no-git --redact --config .gitleaks.toml` |
-| freshness | `bash scripts/dev.sh cargo outdated --exit-code 1` |
+| freshness | `bash scripts/dev.sh bash scripts/check-freshness.sh` |
 | architecture | `bash scripts/dev.sh bash scripts/check-architecture.sh` |
 | duplication | `bash scripts/dev.sh jscpd --format rust --min-tokens 30 --min-lines 6 --exit-code 1 --fail-on-empty --reporters console src` |
 | aggregate | `prek run --all-files` |
@@ -49,4 +49,10 @@ new hook gets one.
 * Renovate has no time window (`schedule`), and `lockFileMaintenance` says `at any
   time` because the preset brings a window. Mend picks the hour a job runs, so a
   window is missed and no pull request ever comes.
+* Renovate merges minor and patch updates 36 hours after their release. The
+  freshness gate fails only on a new major version of a direct dependency.
+* The 36 hours stand in `renovate.json` for direct crates and in
+  `.cargo/config.toml` for all crates in the lock file. `lockFileMaintenance`, the
+  only way to update indirect crates, has no waiting time of its own: Renovate
+  would wait forever.
 * The test person is John.
