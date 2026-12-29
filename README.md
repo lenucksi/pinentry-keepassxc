@@ -25,10 +25,13 @@ You need GnuPG 2, KeePassXC 2.7.2 or later, and a desktop with notifications.
 ```sh
 curl -fLO https://github.com/Lenucksi/pinentry-keepassxc/releases/latest/download/pinentry-keepassxc-x86_64-linux
 curl -fLO https://github.com/Lenucksi/pinentry-keepassxc/releases/latest/download/SHA256SUMS
-sha256sum --check SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
+gh attestation verify pinentry-keepassxc-x86_64-linux --repo Lenucksi/pinentry-keepassxc
 install -D -m 755 pinentry-keepassxc-x86_64-linux ~/.local/bin/pinentry-keepassxc
 ```
 
+The last check needs the [GitHub CLI](https://cli.github.com) and proves that this
+repository built the file; [with cosign](docs/security.md#updates) it works too.
 The binary is static, for x86_64. To build one yourself, see
 [CONTRIBUTING.md](CONTRIBUTING.md#build).
 
