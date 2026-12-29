@@ -4,7 +4,7 @@
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 # renovate: the only place that names this image
-image=docker.io/library/rust:alpine@sha256:b9969a2315e544f778bf37105059d408e975f4531f409e5177c65094a053f08d
+image=docker.io/library/rust:alpine@sha256:8d4d01b8a90fa378730b35ca7a07c6dae02c95a3b4ca5e4905807206f26ae997
 target=$(mktemp -d)
 trap 'rm -rf "$target"' EXIT
 podman run --rm --memory=4g -v "$repo:/work:ro,z" -w /work -v "$target:/target:z" \
