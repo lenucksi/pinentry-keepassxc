@@ -10,6 +10,7 @@ use crypto_box::{Nonce, PublicKey, SalsaBox, SecretKey};
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
+use crate::config::xdg_dir;
 use crate::state::{lock, ID, ID_KEY};
 
 const SOCKET_NAME: &str = "org.keepassxc.KeePassXC.BrowserServer";
@@ -96,19 +97,17 @@ fn socket_candidates_in(runtime_dir: &Path, home_dir: &Path) -> Vec<PathBuf> {
 
 /// gpg-agent passes on only part of the environment, and the runtime directory
 /// is not in it.
-fn runtime_dir(dirs: &directories::BaseDirs) -> PathBuf {
-    dirs.runtime_dir().map_or_else(
-        || PathBuf::from(format!("/run/user/{}", rustix::process::getuid())),
-        Path::to_path_buf,
-    )
+fn runtime_dir() -> PathBuf {
+    xdg_dir("XDG_RUNTIME_DIR")
+        .unwrap_or_else(|| PathBuf::from(format!("/run/user/{}", rustix::process::getuid())))
 }
 
 fn socket_candidates() -> Vec<PathBuf> {
     if let Ok(explicit) = std::env::var("KEEPASSXC_BROWSER_SOCKET_PATH") {
         return vec![PathBuf::from(explicit)];
     }
-    directories::BaseDirs::new()
-        .map(|dirs| socket_candidates_in(&runtime_dir(&dirs), dirs.home_dir()))
+    std::env::home_dir()
+        .map(|home| socket_candidates_in(&runtime_dir(), &home))
         .unwrap_or_default()
 }
 
