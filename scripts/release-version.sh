@@ -9,13 +9,13 @@ set -euo pipefail
 
 version_in() { sed -n '/^\[package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' "$1"; }
 
-# The ids that cargo audit reports for a lock file, one per line. An empty report
-# is only believed when cargo audit says that it read the file.
+# The ids that cargo-audit reports for a lock file, one per line. An empty report
+# is only believed when cargo-audit says that it read the file.
 vulnerable() {
   local report
-  report=$(${AUDIT:-cargo audit} --json --file "$1" || true)
+  report=$(cargo-audit audit --json --file "$1" || true)
   jq -e '.lockfile."dependency-count" > 0' >/dev/null <<<"$report" || {
-    echo "release-version: cargo audit did not read $1" >&2
+    echo "release-version: cargo-audit did not read $1" >&2
     return 1
   }
   jq -r '.vulnerabilities.list[].advisory.id' <<<"$report" | sort -u
