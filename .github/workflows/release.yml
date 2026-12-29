@@ -58,12 +58,12 @@ jobs:
           persist-credentials: false
       - run: bash scripts/set-version.sh "$VERSION"
       - run: bash scripts/build-static.sh "$BINARY"
-      # The file that is published, on the oldest supported system and against a
-      # real KeePassXC.
-      - name: Start it on Debian 12
+      # The file that is published, on the current stable Debian and against a real
+      # KeePassXC.
+      - name: Start it on Debian
         run: |
           answer=$(podman run --rm --network=none -v "$PWD/dist:/dist:ro" \
-            docker.io/library/debian:12-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e \
+            docker.io/library/debian:stable-slim@sha256:09afc6087a444deec19abd798c3329eb75ced50e45e37455e4fe638ef4bc84db \
             sh -c 'echo BYE | /dist/*')
           [[ $answer == OK* ]]
       - run: podman build -t pinentry-keepassxc-e2e:1 -f containers/e2e.Containerfile .
