@@ -8,15 +8,18 @@ dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 cd "$dir"
 
-cat >audit <<'E2'
+mkdir bin
+cat >bin/cargo-audit <<'E2'
 #!/usr/bin/env bash
 file=${!#}
 grep -q broken "$file" && exit 2
 grep -o 'RUSTSEC-[0-9-]*' "$file" |
   jq -Rn '{lockfile: {"dependency-count": 3}, vulnerabilities: {list: [inputs | {advisory: {id: .}}]}}'
 E2
-chmod +x audit
-export AUDIT=$dir/audit
+# The release job installs cargo-audit without cargo.
+printf '#!/bin/sh\nexit 127\n' >bin/cargo
+chmod +x bin/*
+export PATH=$dir/bin:$PATH
 
 git init -q .
 git config user.name test
