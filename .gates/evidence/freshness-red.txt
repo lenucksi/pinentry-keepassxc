@@ -1,5 +1,8 @@
-$ bash scripts/dev.sh cargo outdated --exit-code 1
-Name                Project  Compat  Latest  Kind   Platform
-----                -------  ------  ------  ----   --------
-memoffset->autocfg  1.5.1    1.5.2   1.5.2   Build  ---
+$ cargo update zbus --precise 6.10.0; cargo update serde_json --precise 1.0.140
+$ bash scripts/dev.sh bash scripts/check-freshness.sh
+EXIT=0
+$ sed -i 's/^base64 = .*/base64 = "0.22"/' Cargo.toml; cargo update -w
+$ bash scripts/dev.sh bash scripts/check-freshness.sh
+New major versions:
+base64 0.22.1 -> 0.23.1
 EXIT=1

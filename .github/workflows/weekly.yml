@@ -1,7 +1,7 @@
 name: Weekly
 
-# What a pull request must not fail on: dependencies that are behind, and tools or
-# a KeePassXC that changed. Opens an issue, or comments on the open one.
+# What a pull request must not fail on: a new major version of a dependency, and
+# tools or a KeePassXC that changed. Opens an issue, or comments on the open one.
 on:
   schedule:
     - cron: "43 5 * * 1"
