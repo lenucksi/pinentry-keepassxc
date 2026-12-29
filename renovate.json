@@ -4,13 +4,11 @@
   "description": "Minor and patch updates merge themselves when CI is green. A security fix does not wait, and the release workflow publishes it. Majors are for a human.",
   "forkProcessing": "enabled",
   "timezone": "Europe/Berlin",
-  "schedule": ["before 6am on monday"],
   "minimumReleaseAge": "3 days",
   "semanticCommits": "enabled",
   "semanticCommitType": "chore",
   "semanticCommitScope": "deps",
   "platformAutomerge": true,
-  "ignorePaths": ["vendor/**"],
   "osvVulnerabilityAlerts": true,
   "vulnerabilityAlerts": {
     "enabled": true,
@@ -22,7 +20,7 @@
   "lockFileMaintenance": {
     "enabled": true,
     "automerge": true,
-    "schedule": ["before 6am on monday"]
+    "schedule": ["at any time"]
   },
   "packageRules": [
     {
