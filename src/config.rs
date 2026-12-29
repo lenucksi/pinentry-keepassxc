@@ -9,8 +9,18 @@ use crate::state::{ensure_id_key, lock, ID, ID_KEY};
 
 const CONFIG_NAME: &str = "pinentry-keepassxcrc";
 
+/// The directory in an XDG variable. The specification says to ignore a
+/// relative one.
+pub fn xdg_dir(variable: &str) -> Option<PathBuf> {
+    std::env::var_os(variable)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+}
+
 fn config_path() -> Option<PathBuf> {
-    directories::BaseDirs::new().map(|dirs| dirs.config_dir().join(CONFIG_NAME))
+    xdg_dir("XDG_CONFIG_HOME")
+        .or_else(|| Some(std::env::home_dir()?.join(".config")))
+        .map(|dir| dir.join(CONFIG_NAME))
 }
 
 /// The association with the KeePassXC database. Other keys, such as those of
@@ -71,7 +81,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
-    use super::{load, parse, store, Config};
+    use super::{config_path, load, parse, store, Config, CONFIG_NAME};
     use crate::harness::{serial, EnvGuard, TempDir};
     use crate::state::{lock, ID, ID_KEY};
 
@@ -104,6 +114,26 @@ mod tests {
         reset();
         *lock(&ID) = Some("gpg".to_string());
         *lock(&ID_KEY) = Some(SECRET.to_string());
+    }
+
+    #[test]
+    fn finds_the_config_directory() {
+        let _serial = serial();
+        for (xdg, home, expected) in [
+            (Some("/xdg"), Some("/home/john"), "/xdg"),
+            (None, Some("/home/john"), "/home/john/.config"),
+            (Some("relative"), Some("/home/john"), "/home/john/.config"),
+            (Some(""), Some("/home/john"), "/home/john/.config"),
+        ] {
+            let _env = EnvGuard::new(&[("XDG_CONFIG_HOME", xdg), ("HOME", home)]);
+            assert_eq!(config_path(), Some(Path::new(expected).join(CONFIG_NAME)));
+        }
+        // gpg-agent can start this without HOME: the user database knows it.
+        for home in [None, Some("")] {
+            let _env = EnvGuard::new(&[("XDG_CONFIG_HOME", None), ("HOME", home)]);
+            let path = config_path().expect("a home directory");
+            assert!(path.is_absolute(), "{path:?}");
+        }
     }
 
     #[test]
