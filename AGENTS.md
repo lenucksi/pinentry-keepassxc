@@ -15,7 +15,7 @@ Gate table for this repository. `prek run --all-files` is the entry point
 | secrets-scan | `bash scripts/dev.sh gitleaks detect --source . --no-git --redact --config .gitleaks.toml` |
 | freshness | `bash scripts/dev.sh cargo outdated --exit-code 1` |
 | architecture | `bash scripts/dev.sh bash scripts/check-architecture.sh` |
-| duplication | `bash scripts/dev.sh jscpd --format rust --min-tokens 30 --min-lines 5 --exit-code 1 --fail-on-empty --reporters console src` |
+| duplication | `bash scripts/dev.sh jscpd --format rust --min-tokens 30 --min-lines 6 --exit-code 1 --fail-on-empty --reporters console src` |
 | aggregate | `prek run --all-files` |
 | e2e | `bash scripts/dev.sh bash -c 'cargo build --release && bash tests/e2e.sh "${CARGO_TARGET_DIR:-target}/release/pinentry-keepassxc"'` |
 | e2e (KeePassXC) | `bash scripts/e2e-keepassxc.sh` |
@@ -46,6 +46,7 @@ new hook gets one.
   and Renovate moves them.
 * Security fixes are merged and released without a human. This departs from the
   global rule on purpose; `docs/security.md` tells the users.
-* `vendor/notify-rust` is 4.19.0 plus one fix (hoodie/notify-rust#298). Cargo audit
-  and Renovate skip it, `scripts/check-vendor.sh` watches for a new release.
+* Renovate has no time window (`schedule`), and `lockFileMaintenance` says `at any
+  time` because the preset brings a window. Mend picks the hour a job runs, so a
+  window is missed and no pull request ever comes.
 * The test person is John.

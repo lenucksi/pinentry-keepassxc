@@ -10,7 +10,7 @@ on:
       - scripts/demo/**
       - scripts/record-demo.sh
       - containers/demo.Containerfile
-      - vendor/**
+      - Cargo.lock
   schedule:
     - cron: "11 6 * * 1"
   workflow_dispatch:

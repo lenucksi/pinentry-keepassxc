@@ -18,7 +18,7 @@ RUN rustc -vV >/tmp/rustc \
 RUN UV_TOOL_DIR=/opt/uv UV_TOOL_BIN_DIR=/usr/local/bin UV_PYTHON_INSTALL_DIR=/opt/python \
       sh -c 'uv tool install "shellcheck-py>=0.11" && uv tool install "hadolint-py>=2.16"'
 
-RUN npm install -g 'jscpd@>=5.4'
+RUN npm install -g 'jscpd@>=5.5'
 
 # CARGO_HOME must belong to the user that runs `cargo install`, or the install
 # fails with "Permission denied" on /home/dev/.cargo/registry.

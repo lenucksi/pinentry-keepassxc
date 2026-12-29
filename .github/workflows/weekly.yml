@@ -25,13 +25,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: bash scripts/check-vendor.sh
       - uses: ./.github/actions/images
-        if: always()
         with:
           cache: "false"
-      - if: always()
-        run: prek run --all-files --stage pre-push
+      - run: prek run --all-files --stage pre-push
 
   report:
     name: Report
