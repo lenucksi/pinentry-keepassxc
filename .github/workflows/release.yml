@@ -34,7 +34,7 @@ jobs:
       - id: decide
         run: |
           podman run --rm -v "$PWD:/repo:ro" -w /repo \
-            cgr.dev/chainguard/wolfi-base:latest@sha256:219f9c5cd1ecea53a219a1426dfb3da9df0fc42a9fafabe6e27a7cd9d8c1f233 \
+            cgr.dev/chainguard/wolfi-base:latest@sha256:91a0bb76f750050fca0f1fe582fbec6cc7ce7344005ce96e248a51926042b5f3 \
             sh -c 'apk add --no-cache bash cargo-audit git jq >&2 &&
               git config --global --add safe.directory /repo &&
               bash scripts/release-version.sh' > decision
