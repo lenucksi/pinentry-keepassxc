@@ -64,7 +64,7 @@ jobs:
         run: |
           answer=$(podman run --rm --network=none -v "$PWD/dist:/dist:ro" \
             docker.io/library/debian:stable-slim@sha256:09afc6087a444deec19abd798c3329eb75ced50e45e37455e4fe638ef4bc84db \
-            sh -c 'echo BYE | /dist/*')
+            sh -c 'echo BYE | /dist/pinentry-keepassxc-x86_64-linux')
           [[ $answer == OK* ]]
       - run: podman build -t pinentry-keepassxc-e2e:1 -f containers/e2e.Containerfile .
       - run: bash scripts/e2e-keepassxc.sh "$BINARY"
@@ -103,9 +103,20 @@ jobs:
           read -ra reason <<< "$REASON"
           bash scripts/release-notes.sh "$VERSION" "${reason[@]}" > notes.md
           (cd dist && sha256sum pinentry-keepassxc-* > SHA256SUMS)
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      - name: Attest where the files come from
+        id: provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: dist/pinentry-keepassxc-*
+          subject-path: dist/*
+      - name: Attest which crates are in the binary
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/pinentry-keepassxc-x86_64-linux
+          sbom-path: dist/pinentry-keepassxc-x86_64-linux.cdx.json
+      - name: Publish the signature too, for cosign
+        env:
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+        run: cp "$BUNDLE" dist/pinentry-keepassxc.sigstore.json
       - name: Tag and release
         run: |
           bash scripts/set-version.sh "$VERSION"

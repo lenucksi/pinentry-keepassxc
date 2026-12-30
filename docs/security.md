@@ -51,8 +51,24 @@ your consent, or a remembered decision. Remove a connection in KeePassXC under
 Dependencies with a known vulnerability are updated automatically: a bot opens a
 pull request, and if all tests pass, it is merged and released without a human
 looking at it. Nothing updates the program on your computer; you decide when you
-install a release. Each release has checksums and a build attestation:
+install a release.
+
+Each release after 0.5.1 is immutable: nobody can replace its files or move its
+tag. All its files have a signed attestation that this repository built them:
 
 ```sh
 gh attestation verify pinentry-keepassxc-x86_64-linux --repo Lenucksi/pinentry-keepassxc
 ```
+
+The same with cosign, without a GitHub account:
+
+```sh
+cosign verify-blob-attestation --bundle pinentry-keepassxc.sigstore.json \
+  --type slsaprovenance1 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity https://github.com/lenucksi/pinentry-keepassxc/.github/workflows/release.yml@refs/heads/main \
+  pinentry-keepassxc-x86_64-linux
+```
+
+`pinentry-keepassxc-x86_64-linux.cdx.json` lists the crates in the binary
+(CycloneDX). It is attested too.

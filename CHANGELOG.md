@@ -6,6 +6,11 @@ before 0.5.0 were made by the original project.
 
 ## [Unreleased]
 
+### Added
+
+- Each release has a list of the crates in the binary (SBOM, CycloneDX) and a
+  signature that cosign can check. Nobody can change a release afterwards.
+
 ## [0.5.0] - 2026-12-16
 
 The first release of this fork. Read [docs/upgrade.md](docs/upgrade.md) before you
