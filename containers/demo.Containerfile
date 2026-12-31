@@ -1,7 +1,7 @@
 # A whole GNOME session without a screen, for scripts/record-demo.sh: the pictures
 # of the documentation, and the only test with a real notification service.
 # Digest is Fedora 45.
-FROM registry.fedoraproject.org/fedora-minimal@sha256:334c895b55f055a080c9824a54729539661163f6aed267b7ba5195f9267b41c2
+FROM registry.fedoraproject.org/fedora-minimal@sha256:69af941078383c7d95c2ae0cbf3e8505d4769e5824d29a17ab05ae5163028d72
 RUN dnf -y install --setopt=install_weak_deps=False --nodocs \
       gnome-shell keepassxc gnupg2 pinentry git-core foot dbus-daemon \
       pipewire wireplumber pipewire-gstreamer gstreamer1-plugins-base gstreamer1-plugins-good \
