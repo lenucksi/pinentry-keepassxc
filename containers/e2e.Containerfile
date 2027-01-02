@@ -1,7 +1,7 @@
 # A real KeePassXC for tests/e2e-keepassxc.sh. Separate from the gate runner,
 # because it pulls in Qt and the runner must stay Wolfi. Digest is Fedora 45.
 # dbus-daemon and gobject carry tests/notifications.py, the desktop stand-in.
-FROM registry.fedoraproject.org/fedora-minimal@sha256:69af941078383c7d95c2ae0cbf3e8505d4769e5824d29a17ab05ae5163028d72
+FROM registry.fedoraproject.org/fedora-minimal@sha256:1edef2df5721a73d203ca39eabbdb3bd1767019a8735a6655a4900bab8e74e6c
 RUN dnf -y install --setopt=install_weak_deps=False --nodocs \
       keepassxc dbus-daemon python3-gobject-base \
     && dnf clean all \
