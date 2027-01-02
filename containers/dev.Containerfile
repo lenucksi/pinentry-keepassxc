@@ -1,7 +1,7 @@
 # Gate runner. Wolfi (glibc), no rustup. The base is pinned by digest and Renovate
 # moves it; tools have a minimum version and come in their latest release. The
 # hook `tool-versions` prints what is installed.
-FROM cgr.dev/chainguard/wolfi-base@sha256:364e87f8dd70bbaaf997de496beb79e97fe71206c6b0e05abd08906d2141b527
+FROM cgr.dev/chainguard/wolfi-base@sha256:2f447fe747b4c5baaed018bf013a85d0058e488d07f29b8d198dbfa3ec97439c
 
 # bash: the hooks are shell scripts, and wolfi-base ships no bash.
 # openssl-dev: cargo-outdated links openssl-sys.
